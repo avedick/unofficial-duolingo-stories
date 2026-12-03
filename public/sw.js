@@ -1,100 +1,219 @@
 /**
- * Copyright 2018 Google Inc. All Rights Reserved.
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *     http://www.apache.org/licenses/LICENSE-2.0
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Duostories Service Worker
+ * 
+ * Cache strategies (no Workbox dependency):
+ *   - CacheFirst:    serve from cache if available; never re-fetch.
+ *   - NetworkFirst:  try network, fall back to cache on failure.
+ *   - StaleWhileRevalidate: serve from cache immediately, re-fetch in
+ *                           background on every access.
+ * 
+ * Route map:
+ *   /                          → NetworkFirst (start-url)
+ *   /_next/static/*            → CacheFirst    (next-static)
+ *   /story/*                   → NetworkFirst  (story-pages)
+ *   *.vercel-storage.com/*     → StaleWhileRevalidate (audio)
+ *   stories-cdn.duolingo.com/* → StaleWhileRevalidate (illustrations)
+ *   everything else            → network-only (default)
  */
 
-// If the loader is already loaded, just stop.
-if (!self.define) {
-  let registry = {};
+// ── Lifecycle ───────────────────────────────────────────────────────────
 
-  // Used for `eval` and `importScripts` where we can't get script URL by other means.
-  // In both cases, it's safe to use a global var because those functions are synchronous.
-  let nextDefineUri;
-
-  const singleRequire = (uri, parentUri) => {
-    uri = new URL(uri + ".js", parentUri).href;
-    return registry[uri] || (
-      
-        new Promise(resolve => {
-          if ("document" in self) {
-            const script = document.createElement("script");
-            script.src = uri;
-            script.onload = resolve;
-            document.head.appendChild(script);
-          } else {
-            nextDefineUri = uri;
-            importScripts(uri);
-            resolve();
-          }
-        })
-      
-      .then(() => {
-        let promise = registry[uri];
-        if (!promise) {
-          throw new Error(`Module ${uri} didn’t register its module`);
-        }
-        return promise;
-      })
-    );
-  };
-
-  self.define = (depsNames, factory) => {
-    const uri = nextDefineUri || ("document" in self ? document.currentScript.src : "") || location.href;
-    if (registry[uri]) {
-      // Module is already loading or loaded.
-      return;
-    }
-    let exports = {};
-    const require = depUri => singleRequire(depUri, uri);
-    const specialDeps = {
-      module: { uri },
-      exports,
-      require
-    };
-    registry[uri] = Promise.all(depsNames.map(
-      depName => specialDeps[depName] || require(depName)
-    )).then(deps => {
-      factory(...deps);
-      return exports;
-    });
-  };
-}
-define(['./workbox-8817a5e5'], (function (workbox) { 'use strict';
-
-  importScripts();
+self.addEventListener("install", () => {
   self.skipWaiting();
-  workbox.clientsClaim();
-  workbox.registerRoute("/", new workbox.NetworkFirst({
-    "cacheName": "start-url",
-    plugins: [{
-      cacheWillUpdate: async ({
-        request,
-        response,
-        event,
-        state
-      }) => {
-        if (response && response.type === 'opaqueredirect') {
-          return new Response(response.body, {
-            status: 200,
-            statusText: 'OK',
-            headers: response.headers
-          });
-        }
-        return response;
-      }
-    }]
-  }), 'GET');
-  workbox.registerRoute(/.*/i, new workbox.NetworkOnly({
-    "cacheName": "dev",
-    plugins: []
-  }), 'GET');
+});
 
-}));
+self.addEventListener("activate", (event) => {
+  event.waitUntil(clients.claim());
+});
+
+// ── Fetch dispatcher ────────────────────────────────────────────────────
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  const url = new URL(request.url);
+  const { host, pathname } = url;
+
+  if (pathname === "/" || pathname === "") {
+    return event.respondWith(networkFirst(event, "start-url"));
+  }
+
+  if (pathname.startsWith("/_next/static/")) {
+    return event.respondWith(cacheFirst(event, "next-static"));
+  }
+
+  if (pathname.startsWith("/story/")) {
+    return event.respondWith(networkFirst(event, "story-pages"));
+  }
+
+  if (host.endsWith(".vercel-storage.com")) {
+    return event.respondWith(staleWhileRevalidate(event, "audio"));
+  }
+
+  if (host === "stories-cdn.duolingo.com") {
+    return event.respondWith(staleWhileRevalidate(event, "illustrations"));
+  }
+
+  // Everything else → network-only (no respondWith)
+});
+
+// ── Cache helpers ───────────────────────────────────────────────────────
+
+/**
+ * Retrieve a cached response. Returns `undefined` on miss or error.
+ */
+async function fromCache(url, cacheName) {
+  try {
+    const cache = await caches.open(cacheName);
+    return await cache.match(url);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Store a response in the given cache. Errors are silently swallowed.
+ */
+function storeInCache(event, url, response, cacheName) {
+  event.waitUntil(
+    caches
+      .open(cacheName)
+      .then((cache) => cache.put(url, response.clone()))
+      .catch(() => {}),
+  );
+}
+
+/**
+ * Fetch a URL, cache the response if successful, and return it.
+ */
+async function fetchAndCache(event, url, cacheName) {
+  try {
+    const response = await fetch(url);
+    if (response.ok) {
+      storeInCache(event, url, response, cacheName);
+    }
+    return response;
+  } catch {
+    return serveOfflineFallback(null);
+  }
+}
+
+/**
+ * Try to fetch; on success cache and return. On failure return undefined.
+ */
+async function tryFetch(url) {
+  try {
+    return await fetch(url);
+  } catch {
+    return undefined;
+  }
+}
+
+// ── Strategies ──────────────────────────────────────────────────────────
+
+/**
+ * CacheFirst – serve from cache if present, otherwise fetch and cache.
+ * Never re-fetches a cached entry.
+ * Used for: /_next/static/* (hash‑versioned assets).
+ */
+async function cacheFirst(event, cacheName) {
+  const url = event.request.url;
+
+  const cached = await fromCache(url, cacheName);
+  if (cached) return cached;
+
+  return fetchAndCache(event, url, cacheName);
+}
+
+/**
+ * NetworkFirst – try the network; on failure serve from cache if available,
+ * otherwise show offline fallback.
+ * Used for: /, /story/*.
+ */
+async function networkFirst(event, cacheName) {
+  const { request } = event;
+  const url = request.url;
+
+  try {
+    const response = await fetch(request);
+    if (response.ok) {
+      storeInCache(event, url, response, cacheName);
+    }
+    return response;
+  } catch {
+    // Network unavailable – try cache
+    const cached = await fromCache(url, cacheName);
+    if (cached) return cached;
+    return serveOfflineFallback(request);
+  }
+}
+
+/**
+ * StaleWhileRevalidate – serve from cache immediately; re‑fetch in
+ * background on every access. If not cached, fetch and cache.
+ * Used for: audio (vercel-storage), illustrations (duolingo CDN).
+ */
+async function staleWhileRevalidate(event, cacheName) {
+  const { request } = event;
+  const url = request.url;
+
+  const cached = await fromCache(url, cacheName);
+  if (cached) {
+    // Re‑fetch in background; update cache on success.
+    event.waitUntil(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) storeInCache(event, url, response, cacheName);
+        })
+        .catch(() => {}),
+    );
+    return cached;
+  }
+
+  return fetchAndCache(event, url, cacheName);
+}
+
+// ── Offline fallback ────────────────────────────────────────────────────
+
+function serveOfflineFallback(request) {
+  if (request) {
+    const accept = request.headers.get("Accept") || "";
+    const isNavigation = accept.includes("text/html");
+    if (!isNavigation) {
+      return new Response("Service Unavailable: Offline", { status: 502 });
+    }
+  }
+
+  return new Response(OFFLINE_HTML, {
+    status: 200,
+    statusText: "OK",
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+const OFFLINE_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Offline — Duostories</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:2rem;background:#f5f5f5;color:#333;text-align:center;line-height:1.5}
+h1{font-size:2rem;margin-bottom:.75rem}
+p{color:#666;max-width:30rem}
+.icon{font-size:4rem;margin-bottom:1rem}
+.btn{padding:.75rem 1.5rem;font-size:1rem;border:1px solid #ccc;border-radius:8px;cursor:pointer;margin-top:1.5rem;background:#fff}
+.btn:hover{background:#eee}
+</style>
+</head>
+<body>
+<div class="icon">📡</div>
+<h1>You&rsquo;re offline</h1>
+<p>This page isn&rsquo;t available offline. Check your connection and try again.</p>
+<p>Stories you&rsquo;ve read before are still available.</p>
+<button class="btn" onclick="window.history.back()">&larr; Go Back</button>
+</body>
+</html>`;

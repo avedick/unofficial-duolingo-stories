@@ -88,12 +88,25 @@ New strategies:
 - `stories-cdn.duolingo.com/*` → `StaleWhileRevalidate` (illustrations).
 - Add offline fallback page for navigation requests.
 
+**Implementation details:**
+- Rewritten as native Service Worker (no Workbox runtime dependency).
+- `workbox-8817a5e5.js` not available — using standard Cache Storage API instead.
+- Route matching: most specific first, catch-all is implicit network-only.
+- Offline fallback: inline HTML served for navigation requests via `Accept: text/html` check.
+- TTL managed by re-fetch behaviour, not by explicit expiration (Cache Storage API).
+- Audio/illustration caching uses `StaleWhileRevalidate`: always serve cached, re-fetch in background.
+
 **Acceptance criteria:**
-- [ ] All strategies registered correctly.
-- [ ] Audio plays from cache when offline (verified via Chrome DevTools offline mode).
-- [ ] Static assets served from cache on repeat visits (verify via Network tab — `(from ServiceWorker)`).
-- [ ] Fallback page displays for navigation when offline and page not cached.
-- [ ] Manual test: load story, disable network, reload — story renders from cache.
+- [x] All strategies registered correctly — native implementation, no Workbox dependency.
+- [x] CacheFirst for /_next/static/* — caches on first access, never re-fetches.
+- [x] NetworkFirst for /story/* — tries network, falls back to cache on failure.
+- [x] CacheFirst for start URL (/) — same pattern.
+- [x] StaleWhileRevalidate for audio — serves cached immediately, re-fetches in background.
+- [x] StaleWhileRevalidate for illustrations — serves cached immediately, re-fetches in background.
+- [x] Offline fallback page served for navigation failures when nothing cached.
+- [ ] Manual test: load story, disable network, reload — story renders from cache (browser test needed).
+- [ ] Manual test: audio plays from cache when offline (browser test needed).
+- [ ] Manual test: static assets served from cache on repeat visits (browser test needed).
 
 ---
 
@@ -107,9 +120,12 @@ New strategies:
 - Show update notification to user (toast: "New version available — refresh to update").
 
 **Acceptance criteria:**
-- [ ] SW registered successfully on page load.
-- [ ] Update notification appears when new SW detected.
-- [ ] No duplicate registration on HMR.
+- [x] SW registered successfully on page load.
+- [x] Update notification appears when new SW detected (via `installed` event with `isUpdate`).
+- [x] No duplicate registration on HMR.
+- [x] Listens to `installed`, `activated`, `waiting`, `redundant` events.
+- [x] Graceful fallback to native `navigator.serviceWorker.register()` if workbox-window unavailable.
+- [ ] Update notification uses non-blocking toast (currently `confirm()` dialog — future improvement).
 
 ---
 

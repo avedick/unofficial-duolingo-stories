@@ -8,6 +8,7 @@ import NavigationModeProvider from "@/components/NavigationModeProvider";
 import ConvexClientProvider from "@/components/providers/ConvexClientProvider";
 import PostHogUserIdentifier from "@/components/providers/PostHogUserIdentifier";
 import { APP_STORE_APP_ID } from "@/lib/store_links";
+import { ServiceWorkerRegistration } from "@/components/ServiceWorkerRegistration";
 
 // If loading a variable font, you don't need to specify the font weight
 const nunito = Nunito({
@@ -56,6 +57,7 @@ export default function RootLayout({
           <PostHogUserIdentifier />
           <UiAgentBridge />
           <NavigationModeProvider>{children}</NavigationModeProvider>
+          <ServiceWorkerRegistration />
           {/*<AnalyticsTracker />*/}
         </ConvexClientProvider>
       </body>
