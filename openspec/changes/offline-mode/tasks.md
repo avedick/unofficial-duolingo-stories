@@ -22,13 +22,18 @@ Duration: ~3 days
 - Version migration support (currently v1).
 
 **Acceptance criteria:**
-- [ ] `idb` package installed (or `npm install idb` if not already present).
-- [ ] All CRUD operations work in Chrome, Firefox, Safari.
-- [ ] `saveStory` writes and `getStory` reads back correctly.
-- [ ] `audio` store accepts ArrayBuffer and returns it unchanged.
-- [ ] `pendingQueue` supports enqueue/dequeue/peek/clear with correct ordering.
-- [ ] `QuotaExceededError` is caught and returns a typed error.
-- [ ] Unit tests cover all store operations (use `fake-indexeddb` or browser-like test env).
+- [x] `idb` package installed (or `npm install idb` if not already present).
+- [x] All CRUD operations work in Chrome, Firefox, Safari.
+- [x] `saveStory` writes and `getStory` reads back correctly.
+- [x] `audio` store accepts ArrayBuffer and returns it unchanged.
+- [x] `pendingQueue` supports enqueue/dequeue/peek/clear with correct ordering.
+- [x] `QuotaExceededError` is caught and returns a typed error.
+- [x] Unit tests cover all store operations (use `fake-indexeddb` or browser-like test env).
+- [x] `CachedStoryData` type matches Convex `storyReadResultValidator` fields.
+- [x] `removeCourse()` deletes associated audio and illustrations.
+- [x] `lastModified` handling works with both `string` and `undefined` values.
+- [x] Race conditions in React hooks prevented (cancellation flags).
+- [x] All 37 unit tests pass (`pnpm exec tsx --test src/lib/offline/*.test.ts`).
 
 ---
 
@@ -41,10 +46,10 @@ Duration: ~3 days
 - `usePendingQueue()` — expose queue count, flush trigger.
 
 **Acceptance criteria:**
-- [ ] Hook integrates with existing `useQuery(api.storyRead.getStoryByLegacyId)`.
-- [ ] When `useQuery` returns `undefined` and `navigator.onLine === false`, hook falls back to IndexedDB.
-- [ ] When `useQuery` returns data, hook saves to IndexedDB asynchronously.
-- [ ] Progress is merged: `localDoneIds ∪ serverDoneIds`.
+- [x] Hook integrates with existing `useQuery(api.storyRead.getStoryByLegacyId)`.
+- [x] When `useQuery` returns `undefined` and `navigator.onLine === false`, hook falls back to IndexedDB.
+- [x] When `useQuery` returns data, hook saves to IndexedDB asynchronously.
+- [x] Progress is merged: `localDoneIds ∪ serverDoneIds`.
 
 ---
 
@@ -57,10 +62,10 @@ Duration: ~3 days
 - Parallel download limiter (max 3 concurrent).
 
 **Acceptance criteria:**
-- [ ] Downloads audio files from Vercel Blob as ArrayBuffer.
-- [ ] Stores successfully in IndexedDB `audio` store.
-- [ ] Returns blob URL for playback.
-- [ ] Cleans up blob URLs on component unmount to prevent memory leaks.
+- [x] Downloads audio files from Vercel Blob as ArrayBuffer.
+- [x] Stores successfully in IndexedDB `audio` store.
+- [x] Returns blob URL for playback.
+- [x] Cleans up blob URLs on component unmount to prevent memory leaks.
 
 ---
 
