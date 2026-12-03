@@ -1,0 +1,45 @@
+﻿# OpenSpec Change: Offline Mode with Story Caching and Progress Sync
+# Version: 1.0
+# Created: 2026-12-03
+# Status: proposed
+
+title: "Offline Mode with Story Caching and Progress Sync"
+summary: >
+  Enable learners to read Duolingo Stories, listen to audio, and track
+  completions without an internet connection across both web and mobile
+  platforms, with automatic sync when connectivity returns.
+scope: ["web", "mobile"]
+priority: high
+author: AI Agent
+tags:
+  - offline
+  - caching
+  - pwa
+  - mobile
+  - sync
+
+artifacts:
+  proposal: proposal.md
+  design: design.md
+  tasks: tasks.md
+  specs:
+    - specs/requirements.spec.md
+
+dependencies:
+  - convex/storyPublicContent.ts
+  - convex/storyRead.ts
+  - convex/storyDone.ts
+  - app-mobile/src/storage.ts
+  - app-mobile/src/network.ts
+  - app-mobile/src/story/audio.ts
+  - app-mobile/src/widgets/syncNextStoryWidget.ts
+  - public/sw.js
+  - src/app/layout.tsx
+  - src/app/(stories)/story/[story_id]/story_wrapper.tsx
+
+risks:
+  - IndexedDB storage quota exceeded (Safari ~50MB limit)
+  - Audio files size: ~100-500KB each, stitched MP3 up to 20MB
+  - Stale cached data on story content changes (edits are rare, mitigated by lastModified check)
+  - iOS expo-file-system cache may be cleared under memory pressure
+  - Concurrent flushAll() and regular recordStoryDone racing
