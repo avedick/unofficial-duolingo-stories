@@ -6,6 +6,7 @@ import FooterLinks from "./footer_links";
 import Legal from "@/components/layout/legal";
 import Image from "next/image";
 import { LoggedInButtonWrappedClient } from "@/components/login/LoggedInButtonWrappedClient";
+import { OfflineIndicator } from "@/lib/offline/OfflineIndicator";
 
 export const metadata = {
   title:
@@ -50,6 +51,28 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             />
           </Link>
           <div className="ml-auto flex items-center gap-2">
+            <OfflineIndicator />
+            <Link
+              href="/downloads"
+              className="flex items-center gap-1 rounded-full border border-[var(--overview-hr)] px-2.5 py-1 text-[calc(12/16*1rem)] font-semibold text-[var(--text-color-dim)] transition-colors hover:bg-[var(--body-background-dim)]"
+              aria-label="Downloads page"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </Link>
             <CourseDropdown />
             <EditorCommandPaletteClient />
             <LoggedInButtonWrappedClient

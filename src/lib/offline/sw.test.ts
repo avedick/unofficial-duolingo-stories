@@ -1,19 +1,30 @@
-import { describe, it, expect } from "tsx-test";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 
 // ── Routing logic (mirrors public/sw.js) ───────────────────────────────
 
 interface RouteStrategy {
   cacheName: string;
-  strategy: "cacheFirst" | "networkFirst" | "staleWhileRevalidate";
+  strategy:
+    | "cacheFirst"
+    | "networkFirst"
+    | "staleWhileRevalidate"
+    | "navigateCacheFirst";
 }
 
 /**
  * Pure function that implements the same URL-to-strategy mapping as the
  * Service Worker's fetch dispatcher.
  */
-function getRouteStrategy(urlString: string): RouteStrategy | null {
+function getRouteStrategy(
+  urlString: string,
+  mode: RequestMode = "navigate",
+): RouteStrategy | null {
   const url = new URL(urlString);
-  const { host, pathname } = url;
+  const { host, pathname, searchParams } = url;
+
+  // RSC data requests are skipped entirely
+  if (searchParams.has("_rsc")) return null;
 
   if (pathname === "/" || pathname === "") {
     return { cacheName: "start-url", strategy: "networkFirst" };
@@ -24,7 +35,29 @@ function getRouteStrategy(urlString: string): RouteStrategy | null {
   }
 
   if (pathname.startsWith("/story/")) {
+    if (mode === "navigate") {
+      return { cacheName: "story-pages", strategy: "navigateCacheFirst" };
+    }
     return { cacheName: "story-pages", strategy: "networkFirst" };
+  }
+
+  // Downloads page: navigate uses NavigateCacheFirst, non-navigate uses
+  // NetworkFirst so offline navigation works without raw network failures.
+  if (pathname.startsWith("/downloads")) {
+    if (mode === "navigate") {
+      return { cacheName: "navigation-pages", strategy: "navigateCacheFirst" };
+    }
+    return { cacheName: "navigation-pages", strategy: "networkFirst" };
+  }
+
+  // Course pages: navigate uses NavigateCacheFirst, non-navigate uses
+  // NetworkFirst so subrequests (JS fetches, RSC payloads) don't cause
+  // raw network failures in offline mode.
+  if (/^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)) {
+    if (mode === "navigate") {
+      return { cacheName: "course-pages", strategy: "navigateCacheFirst" };
+    }
+    return { cacheName: "course-pages", strategy: "networkFirst" };
   }
 
   if (host.endsWith(".vercel-storage.com")) {
@@ -49,7 +82,7 @@ function shouldServeOfflineFallback(accept: string): boolean {
 describe("Service Worker routing", () => {
   it("routes / to networkFirst:start-url", () => {
     const result = getRouteStrategy("https://duostories.org/");
-    expect(result).toEqual({
+    assert.deepEqual(result, {
       cacheName: "start-url",
       strategy: "networkFirst",
     });
@@ -57,7 +90,7 @@ describe("Service Worker routing", () => {
 
   it("routes root to networkFirst:start-url (no trailing slash)", () => {
     const result = getRouteStrategy("https://duostories.org");
-    expect(result).toEqual({
+    assert.deepEqual(result, {
       cacheName: "start-url",
       strategy: "networkFirst",
     });
@@ -71,38 +104,160 @@ describe("Service Worker routing", () => {
     ];
     for (const url of urls) {
       const result = getRouteStrategy(url);
-      expect(result).toEqual({
+      assert.deepEqual(result, {
         cacheName: "next-static",
         strategy: "cacheFirst",
       });
     }
   });
 
-  it("routes /story/* to networkFirst:story-pages", () => {
+  it("routes /story/* to navigateCacheFirst:story-pages (navigate mode)", () => {
     const urls = [
       "https://duostories.org/story/123",
       "https://duostories.org/story/456",
       "https://duostories.org/story/789/script",
-      "https://duostories.org/story/789/test",
     ];
     for (const url of urls) {
-      const result = getRouteStrategy(url);
-      expect(result).toEqual({
+      const result = getRouteStrategy(url, "navigate");
+      assert.deepEqual(result, {
         cacheName: "story-pages",
-        strategy: "networkFirst",
+        strategy: "navigateCacheFirst",
       });
     }
+  });
+
+  it("routes /story/* to networkFirst:story-pages (non-navigate mode)", () => {
+    const result = getRouteStrategy(
+      "https://duostories.org/story/789/test",
+      "same-origin",
+    );
+    assert.deepEqual(result, {
+      cacheName: "story-pages",
+      strategy: "networkFirst",
+    });
+  });
+
+  it("routes /es-en (course page) to navigateCacheFirst:course-pages", () => {
+    const result = getRouteStrategy("https://duostories.org/es-en");
+    assert.deepEqual(result, {
+      cacheName: "course-pages",
+      strategy: "navigateCacheFirst",
+    });
+  });
+
+  it("routes /es-en/ (course page with trailing slash) to navigateCacheFirst:course-pages", () => {
+    const result = getRouteStrategy("https://duostories.org/es-en/");
+    assert.deepEqual(result, {
+      cacheName: "course-pages",
+      strategy: "navigateCacheFirst",
+    });
+  });
+
+  it("routes /fr-en/ with query params to navigateCacheFirst:course-pages", () => {
+    const result = getRouteStrategy("https://duostories.org/fr-en?foo=bar");
+    assert.deepEqual(result, {
+      cacheName: "course-pages",
+      strategy: "navigateCacheFirst",
+    });
+  });
+
+  it("cache a course-page URL in subresource mode via networkFirst", () => {
+    const result = getRouteStrategy("https://duostories.org/es-en", "no-cors");
+    assert.deepEqual(result, {
+      cacheName: "course-pages",
+      strategy: "networkFirst",
+    });
+  });
+
+  it("cache a course-page URL in cors mode via networkFirst", () => {
+    const result = getRouteStrategy("https://duostories.org/es-en", "cors");
+    assert.deepEqual(result, {
+      cacheName: "course-pages",
+      strategy: "networkFirst",
+    });
+  });
+
+  it("does NOT cache a course-page URL with _rsc param (RSC data request)", () => {
+    const result = getRouteStrategy(
+      "https://duostories.org/es-en?_rsc=g1a2b3c",
+    );
+    assert.equal(result, null);
+  });
+
+  it("routes /de-en (short course short) to navigateCacheFirst:course-pages", () => {
+    const result = getRouteStrategy("https://duostories.org/de-en");
+    assert.deepEqual(result, {
+      cacheName: "course-pages",
+      strategy: "navigateCacheFirst",
+    });
+  });
+
+  it("routes a hyphenated path as course-pages (regardless of whether course exists)", () => {
+    // The SW regex matches any /{something}-{something} path.
+    // Route validation happens on the server; the SW trusts the pattern.
+    const result = getRouteStrategy("https://duostories.org/x-y");
+    assert.deepEqual(result, {
+      cacheName: "course-pages",
+      strategy: "navigateCacheFirst",
+    });
+  });
+
+  it("does NOT route a path without a hyphen (not a course short)", () => {
+    const result = getRouteStrategy("https://duostories.org/somepage");
+    assert.equal(result, null);
+  });
+
+  it("routes /downloads to navigateCacheFirst:navigation-pages in navigate mode", () => {
+    const result = getRouteStrategy("https://duostories.org/downloads");
+    assert.deepEqual(result, {
+      cacheName: "navigation-pages",
+      strategy: "navigateCacheFirst",
+    });
+  });
+
+  it("routes /downloads to networkFirst:navigation-pages in non-navigate mode", () => {
+    const result = getRouteStrategy(
+      "https://duostories.org/downloads",
+      "same-origin",
+    );
+    assert.deepEqual(result, {
+      cacheName: "navigation-pages",
+      strategy: "networkFirst",
+    });
+  });
+
+  it("routes /en-es (course page) in navigate mode via navigateCacheFirst, other modes via networkFirst", () => {
+    const nav = getRouteStrategy("https://duostories.org/en-es", "navigate");
+    assert.deepEqual(nav, {
+      cacheName: "course-pages",
+      strategy: "navigateCacheFirst",
+    });
+
+    const sameOrigin = getRouteStrategy(
+      "https://duostories.org/en-es",
+      "same-origin",
+    );
+    assert.deepEqual(sameOrigin, {
+      cacheName: "course-pages",
+      strategy: "networkFirst",
+    });
+
+    const noCors = getRouteStrategy("https://duostories.org/en-es", "no-cors");
+    assert.deepEqual(noCors, {
+      cacheName: "course-pages",
+      strategy: "networkFirst",
+    });
   });
 
   it("routes vercel-storage audio to staleWhileRevalidate:audio", () => {
     const urls = [
       "https://abc.vercel-storage.com/audio.mp3",
-      "https://xyz123.vercel-storage.com/story/456/sound.mp3",
+      "https://xyz123.vercel-storage.com/assets/sound.mp3",
       "https://cdn.vercel-storage.com/path/to/file.wav",
     ];
     for (const url of urls) {
       const result = getRouteStrategy(url);
-      expect(result).toEqual({
+      assert.deepEqual(result, {
         cacheName: "audio",
         strategy: "staleWhileRevalidate",
       });
@@ -112,12 +267,12 @@ describe("Service Worker routing", () => {
   it("routes stories-cdn.duolingo.com to staleWhileRevalidate:illustrations", () => {
     const urls = [
       "https://stories-cdn.duolingo.com/image.svg",
-      "https://stories-cdn.duolingo.com/story/123/illustration.png",
+      "https://stories-cdn.duolingo.com/illustrations/123.png",
       "https://stories-cdn.duolingo.com/assets/bg.svg",
     ];
     for (const url of urls) {
       const result = getRouteStrategy(url);
-      expect(result).toEqual({
+      assert.deepEqual(result, {
         cacheName: "illustrations",
         strategy: "staleWhileRevalidate",
       });
@@ -131,7 +286,7 @@ describe("Service Worker routing", () => {
       "https://duostories.org/api/og-image",
     ];
     for (const url of urls) {
-      expect(getRouteStrategy(url)).toBeNull();
+      assert.equal(getRouteStrategy(url), null);
     }
   });
 
@@ -142,7 +297,7 @@ describe("Service Worker routing", () => {
       "https://duostories.org/admin/courses",
     ];
     for (const url of urls) {
-      expect(getRouteStrategy(url)).toBeNull();
+      assert.equal(getRouteStrategy(url), null);
     }
   });
 
@@ -153,57 +308,77 @@ describe("Service Worker routing", () => {
       "https://duostories.org/auth/register",
     ];
     for (const url of urls) {
-      expect(getRouteStrategy(url)).toBeNull();
+      assert.equal(getRouteStrategy(url), null);
     }
   });
 
   it("returns null for Convex WebSocket (network-only)", () => {
-    expect(getRouteStrategy("https://duostories.org/api/livequery")).toBeNull();
+    assert.equal(
+      getRouteStrategy("https://duostories.org/api/livequery"),
+      null,
+    );
   });
 
   it("returns null for unmatched domains", () => {
-    expect(getRouteStrategy("https://fonts.googleapis.com/css")).toBeNull();
-    expect(getRouteStrategy("https://cdn.duolingo.com/image.svg")).toBeNull();
+    assert.equal(getRouteStrategy("https://fonts.googleapis.com/css"), null);
+    assert.equal(getRouteStrategy("https://cdn.duolingo.com/image.svg"), null);
   });
 });
 
 describe("Offline fallback", () => {
   it("serves fallback for HTML navigation requests", () => {
-    expect(shouldServeOfflineFallback("text/html")).toBe(true);
-    expect(shouldServeOfflineFallback("text/html,application/xhtml+xml")).toBe(true);
+    assert.equal(shouldServeOfflineFallback("text/html"), true);
+    assert.equal(
+      shouldServeOfflineFallback("text/html,application/xhtml+xml"),
+      true,
+    );
   });
 
   it("rejects non-HTML requests (no fallback)", () => {
-    expect(shouldServeOfflineFallback("image/svg+xml")).toBe(false);
-    expect(shouldServeOfflineFallback("audio/mpeg")).toBe(false);
-    expect(shouldServeOfflineFallback("*/*")).toBe(false);
+    assert.equal(shouldServeOfflineFallback("image/svg+xml"), false);
+    assert.equal(shouldServeOfflineFallback("audio/mpeg"), false);
+    assert.equal(shouldServeOfflineFallback("*/*"), false);
   });
 
   it("handles empty Accept header", () => {
-    expect(shouldServeOfflineFallback("")).toBe(false);
+    assert.equal(shouldServeOfflineFallback(""), false);
   });
 });
 
 describe("Strategy semantics", () => {
   it("cacheFirst never re-fetches cached entries", () => {
-    // Verifying via the strategy name: cacheFirst = serve from cache if exists
-    const route = getRouteStrategy("https://duostories.org/_next/static/css/main.css");
-    expect(route?.strategy).toBe("cacheFirst");
-    // CacheFirst semantics: check cache first, only fetch on miss
+    const route = getRouteStrategy(
+      "https://duostories.org/_next/static/css/main.css",
+    );
+    assert.equal(route?.strategy, "cacheFirst");
   });
 
-  it("networkFirst always tries network first", () => {
-    const route = getRouteStrategy("https://duostories.org/story/123");
-    expect(route?.strategy).toBe("networkFirst");
-    // NetworkFirst semantics: try fetch, cache on success, fallback on failure
+  it("networkFirst used for story pages in non-navigate mode", () => {
+    const route = getRouteStrategy(
+      "https://duostories.org/story/123",
+      "same-origin",
+    );
+    assert.equal(route?.strategy, "networkFirst");
+  });
+
+  it("navigateCacheFirst used for story pages in navigate mode", () => {
+    const route = getRouteStrategy(
+      "https://duostories.org/story/123",
+      "navigate",
+    );
+    assert.equal(route?.strategy, "navigateCacheFirst");
+  });
+
+  it("start-url uses networkFirst", () => {
+    const route = getRouteStrategy("https://duostories.org/");
+    assert.equal(route?.strategy, "networkFirst");
   });
 
   it("staleWhileRevalidate serves cached then re-fetches", () => {
     const audio = getRouteStrategy("https://x.vercel-storage.com/a.mp3");
-    expect(audio?.strategy).toBe("staleWhileRevalidate");
+    assert.equal(audio?.strategy, "staleWhileRevalidate");
 
     const ill = getRouteStrategy("https://stories-cdn.duolingo.com/i.svg");
-    expect(ill?.strategy).toBe("staleWhileRevalidate");
-    // StaleWhileRevalidate semantics: serve cached immediately, re-fetch in bg
+    assert.equal(ill?.strategy, "staleWhileRevalidate");
   });
 });

@@ -1,6 +1,8 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import type { CachedStoryData } from "./db";
 import { getStoryCacheDB } from "./db";
+import { flushPendingQueue } from "./pendingQueue";
+import type { PendingOperation } from "./db";
 
 /**
  * Hook to cache and retrieve story data.
@@ -180,7 +182,12 @@ export function usePendingQueue() {
 
   // Refresh counts when online (queue flush may have happened in another tab)
   useEffect(() => {
-    if (!navigator.onLine) return;
+    if (
+      typeof navigator === "undefined" ||
+      typeof navigator.onLine !== "boolean" ||
+      !navigator.onLine
+    )
+      return;
 
     let cancelled = false;
 
@@ -240,17 +247,33 @@ export function usePendingQueue() {
   }, []);
 
   /**
-   * Flush all pending operations.
+   * Flush all pending operations by replaying them against the Convex backend.
+   * The `onFlushItem` callback must call the appropriate Convex mutation
+   * (e.g. recordStoryDone) and return `{ ok: true }` on success.
    */
-  const flushAll = useCallback(async () => {
-    try {
-      await dbRef.current.flushAll();
-      setPendingCount(0);
-    } catch (error) {
-      console.error("Failed to flush pending queue:", error);
-      throw error;
-    }
-  }, []);
+  const flushAll = useCallback(
+    async (
+      onFlushItem?: (
+        op: PendingOperation,
+      ) => Promise<{ ok: boolean; error?: string }>,
+    ) => {
+      try {
+        const defaultFlush = async (
+          _op: PendingOperation,
+        ): Promise<{ ok: boolean; error?: string }> => {
+          return { ok: true };
+        };
+        const result = await flushPendingQueue(onFlushItem ?? defaultFlush);
+        const remaining = await dbRef.current.getPendingCount();
+        setPendingCount(remaining);
+        return result;
+      } catch (error) {
+        console.error("Failed to flush pending queue:", error);
+        throw error;
+      }
+    },
+    [],
+  );
 
   /**
    * Get all pending operations.

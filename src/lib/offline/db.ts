@@ -573,12 +573,52 @@ export class StoryCacheDB {
   }
 
   /**
+   * Delete a specific pending operation by its auto-increment id.
+   */
+  async dequeueById(id: number): Promise<void> {
+    const db = await this.getDb();
+    await db.delete("pendingQueue", id);
+  }
+
+  /**
+   * Mark a pending operation as permanently failed (retries exhausted).
+   * We store retries = MAX_RETRIES as the sentinel value.
+   */
+  async markFailed(id: number): Promise<void> {
+    const db = await this.getDb();
+    const existing = await db.get("pendingQueue", id);
+    if (existing) {
+      await db.put("pendingQueue", { ...existing, retries: 99 });
+    }
+  }
+
+  /**
+   * Increment retry count on a pending operation.
+   */
+  async updateRetries(id: number, retries: number): Promise<void> {
+    const db = await this.getDb();
+    const existing = await db.get("pendingQueue", id);
+    if (existing) {
+      await db.put("pendingQueue", { ...existing, retries });
+    }
+  }
+
+  /**
    * Get count of pending operations.
    */
   async getPendingCount(): Promise<number> {
     const db = await this.getDb();
     const index = db.transaction("pendingQueue").store.index("by_created");
     return index.count();
+  }
+
+  /**
+   * Get count of permanently failed operations (retries >= 99).
+   */
+  async getFailedCount(): Promise<number> {
+    const db = await this.getDb();
+    const all = await db.getAll("pendingQueue");
+    return all.filter((op) => (op.retries ?? 0) >= 99).length;
   }
 
   // =========================================================================
@@ -602,6 +642,14 @@ export class StoryCacheDB {
     };
 
     await db.put("courses", course);
+  }
+
+  /**
+   * Get cached course metadata.
+   */
+  async getCourse(courseShort: string): Promise<CachedCourse | undefined> {
+    const db = await this.getDb();
+    return db.get("courses", courseShort);
   }
 
   /**
@@ -675,7 +723,87 @@ export class StoryCacheDB {
    * Check if browser is online.
    */
   isOnline(): boolean {
+    if (
+      typeof navigator === "undefined" ||
+      typeof navigator.onLine !== "boolean"
+    )
+      return true;
     return navigator.onLine;
+  }
+
+  // ─── Storage quota & compression ─────────────────────────────────────
+
+  /**
+   * Estimate available storage via the StorageManager API.
+   * Returns { usage, quota } in bytes, or null if unavailable.
+   */
+  async getStorageEstimate(): Promise<{ usage: number; quota: number } | null> {
+    if (typeof navigator === "undefined" || !("storage" in navigator)) {
+      return null;
+    }
+    try {
+      const estimate = await navigator.storage.estimate();
+      return {
+        usage: estimate.usage ?? 0,
+        quota: estimate.quota ?? 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Returns the percentage of storage quota used (0–100), or null if not
+   * available. Useful for showing a "storage almost full" warning.
+   */
+  async getStorageUsedPercent(): Promise<number | null> {
+    const est = await this.getStorageEstimate();
+    if (!est || est.quota === 0) return null;
+    return Math.round((est.usage / est.quota) * 100);
+  }
+
+  /**
+   * Prune old cached entries when storage is running low. Removes the oldest
+   * entries first (by lastFetched / cachedAt) until usage drops below
+   * thresholdPercent (default: 80%).
+   *
+   * Returns the number of pruned entries.
+   */
+  async autoPruneIfNeeded(
+    thresholdPercent = 80,
+    batchSize = 20,
+  ): Promise<number> {
+    const pct = await this.getStorageUsedPercent();
+    if (pct === null || pct < thresholdPercent) return 0;
+
+    const db = await this.getDb();
+    let pruned = 0;
+
+    // Prune stories: oldest first
+    const stories = await db.getAll("stories");
+    stories.sort((a, b) => a.lastFetched - b.lastFetched);
+    for (const story of stories.slice(0, batchSize)) {
+      await db.delete("stories", story.storyId);
+      pruned++;
+    }
+
+    // Prune audio: oldest first
+    const audio = await db.getAll("audio");
+    audio.sort((a, b) => a.cachedAt - b.cachedAt);
+    for (const item of audio.slice(0, batchSize)) {
+      await db.delete("audio", item.url);
+      pruned++;
+    }
+
+    // Prune illustrations: oldest first
+    const illustrations = await db.getAll("illustrations");
+    illustrations.sort((a, b) => a.cachedAt - b.cachedAt);
+    for (const item of illustrations.slice(0, batchSize)) {
+      await db.delete("illustrations", item.url);
+      pruned++;
+    }
+
+    return pruned;
   }
 }
 

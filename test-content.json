@@ -1,0 +1,48 @@
+﻿{
+  "storyContent": {
+    "legacyStoryId": 99999,
+    "text": "Test Story - Hola - Hello",
+    "json": {
+      "elements": [
+        {
+          "type": "HEADER",
+          "illustrationUrl": "",
+          "title": "Test Story",
+          "learningLanguageTitleContent": {
+            "text": "Test Story",
+            "hintMap": []
+          },
+          "trackingProperties": {
+            "line_index": 0
+          },
+          "lang": "test-es",
+          "editor": {}
+        },
+        {
+          "type": "LINE",
+          "line": {
+            "characterId": 1,
+            "characterName": "Speaker1",
+            "content": {
+              "text": "Hola",
+              "hintMap": [],
+              "hints": ["Hello"]
+            }
+          },
+          "trackingProperties": {
+            "line_index": 1
+          },
+          "lang": "test-es",
+          "editor": {}
+        }
+      ],
+      "illustrations": {
+        "active": "",
+        "gilded": "",
+        "locked": ""
+      }
+    },
+    "lastUpdated": 1700000000000
+  },
+  "operationKey": "test-import-content-v2"
+}

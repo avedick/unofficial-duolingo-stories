@@ -19,6 +19,9 @@ import {
   HIDE_STORY_QUESTIONS_COOKIE,
   isStoryQuestionsDisabled,
 } from "@/lib/story-preferences";
+import { getStoryCacheDB } from "@/lib/offline/db";
+import { flushPendingQueue } from "@/lib/offline/pendingQueue";
+import type { PendingOperation } from "@/lib/offline/db";
 
 // Read on the client so the server-rendered story page stays cacheable.
 function readHideStoryQuestionsCookie() {
@@ -150,6 +153,42 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
       ? "Review stories"
       : undefined;
 
+  // Auto-flush pending queue when coming back online
+  React.useEffect(() => {
+    const handleOnline = async () => {
+      try {
+        await flushPendingQueue(async (op: PendingOperation) => {
+          if (op.type === "completion") {
+            const payload = op.payload as {
+              storyId?: number;
+              time?: number;
+            };
+            if (payload.storyId) {
+              try {
+                await recordStoryDone({
+                  legacyStoryId: payload.storyId,
+                  time: payload.time ?? Date.now(),
+                });
+                return { ok: true };
+              } catch (error) {
+                return {
+                  ok: false,
+                  error: String(error),
+                };
+              }
+            }
+          }
+          return { ok: true };
+        });
+      } catch {
+        // Silently retry on next online event
+      }
+    };
+
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [recordStoryDone]);
+
   async function completeStoryOnce() {
     if (!completionAuthReady) return false;
     if (completionInFlight.current) return false;
@@ -158,6 +197,23 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
 
     try {
       await captureStoryEvent("story_completed");
+
+      // If offline, save completion to IndexedDB pending queue and local progress
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.onLine === "boolean" &&
+        !navigator.onLine
+      ) {
+        const db = getStoryCacheDB();
+        await db.enqueue({
+          type: "completion",
+          payload: { storyId: story.id, time: Date.now() },
+        });
+        await db.markOfflineDone(story.course_short, story.id);
+        succeeded = true;
+        return true;
+      }
+
       await recordStoryDone({
         legacyStoryId: story.id,
         time: Date.now(),
@@ -172,8 +228,12 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   }
 
   async function goToOverview() {
-    const didComplete = await completeStoryOnce();
-    if (!didComplete) return;
+    try {
+      await completeStoryOnce();
+    } catch (error) {
+      console.error("Failed to complete story:", error);
+    }
+
     navigateToOverview();
   }
 

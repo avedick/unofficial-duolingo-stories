@@ -84,7 +84,7 @@ Current state: `NetworkFirst` for `/`, `NetworkOnly` for `/.*`.
 New strategies:
 - `/_next/static/*` → `CacheFirst` (versioned assets).
 - `/story/*` → `NetworkFirst` → fallback to cached HTML (via `StaleWhileRevalidate`).
-- `*.vercel-storage.com/*` → `CacheFirst` (background fetch audio).
+- `*.vercel-storage.com/*` → `StaleWhileRevalidate` (audio).
 - `stories-cdn.duolingo.com/*` → `StaleWhileRevalidate` (illustrations).
 - Add offline fallback page for navigation requests.
 
@@ -149,11 +149,11 @@ Duration: ~2 days
 **File to modify:** various story list components to integrate `DownloadButton`.
 
 **Acceptance criteria:**
-- [ ] Offline indicator visible in header/nav when there are pending operations.
-- [ ] Download buttons appear on story cards and course header.
-- [ ] Clicking "Download story" starts prefetch of story JSON + all audio + all illustrations.
-- [ ] Progress updates in real-time during download.
-- [ ] After download, button shows "Downloaded" (toggleable to remove).
+- [x] Offline indicator visible in header/nav when there are pending operations.
+- [x] Download buttons appear on story cards and course header.
+- [x] Clicking "Download story" starts prefetch of story JSON + all audio + all illustrations.
+- [x] Progress updates in real-time during download.
+- [x] After download, button shows "Downloaded" (toggleable to remove).
 
 ---
 
@@ -169,11 +169,11 @@ Duration: ~2 days
 **File to modify:** navigation/layout to add link to /downloads.
 
 **Acceptance criteria:**
-- [ ] Page shows correct cached courses and stories.
-- [ ] Cache size displayed correctly (matches actual IndexedDB usage).
-- [ ] "Clear cache" removes data from IndexedDB and updates display.
-- [ ] Storage full warning displayed when approaching quota.
-- [ ] Navigation link accessible from profile or sidebar.
+- [x] Page shows correct cached courses and stories.
+- [x] Cache size displayed correctly (matches actual IndexedDB usage).
+- [x] "Clear cache" removes data from IndexedDB and updates display.
+- [x] Storage full warning displayed when approaching quota.
+- [x] Navigation link accessible from profile or sidebar.
 
 ---
 
@@ -195,11 +195,11 @@ Duration: ~2 days
 - Failure handling: mark as failed, notify user via UI.
 
 **Acceptance criteria:**
-- [ ] Completion of a story while offline adds to queue (no `recordStoryDone` call).
-- [ ] On connectivity restore, queue flushes automatically.
-- [ ] Duplicate operations (same story completed twice) deduplicated — only last runs.
-- [ ] Failed operations shown in UI (badge on offline indicator).
-- [ ] `operationKey` integration: each queued completion generates a deterministic key.
+- [x] Completion of a story while offline adds to queue (no `recordStoryDone` call).
+- [x] On connectivity restore, queue flushes automatically.
+- [x] Duplicate operations (same story completed twice) deduplicated — only last runs.
+- [x] Failed operations shown in UI (badge on offline indicator).
+- [x] `operationKey` integration: each queued completion generates a deterministic key.
 
 ---
 
@@ -213,10 +213,10 @@ Duration: ~2 days
 - Add online listener: on reconnect → `flushAll()`.
 
 **Acceptance criteria:**
-- [ ] Offline completion does not call `recordStoryDone` mutation.
-- [ ] Offline completion saves to IndexedDB progress + pending queue.
-- [ ] When coming online, completion is replayed.
-- [ ] No duplicate completions after sync.
+- [x] Offline completion does not call `recordStoryDone` mutation.
+- [x] Offline completion saves to IndexedDB progress + pending queue.
+- [x] When coming online, completion is replayed.
+- [x] No duplicate completions after sync.
 
 ---
 
@@ -371,10 +371,10 @@ Duration: ~2 days
 - `useOfflineCache.test.ts` — hook integration with mock `useQuery`.
 
 **Acceptance criteria:**
-- [ ] All store operations covered.
-- [ ] `QuotaExceededError` caught and propagated correctly.
-- [ ] Pending queue deduplication verified.
-- [ ] Audio prefetch respects concurrency limit.
+- [x] All store operations covered.
+- [x] `QuotaExceededError` caught and propagated correctly.
+- [x] Pending queue deduplication verified.
+- [x] Audio prefetch respects concurrency limit.
 
 ---
 
@@ -442,6 +442,8 @@ Duration: ~2 days
 |------|-------|
 | `public/sw.js` | P2 |
 | `src/app/layout.tsx` | P2 |
+| `src/lib/offline/db.ts` | P1 (added `getCourse` method) |
+| `src/app/(stories)/(main)/layout.tsx` | P3 |
 | `src/app/(stories)/story/[story_id]/story_wrapper.tsx` | P4 |
 
 ### Modified files (mobile)
@@ -464,6 +466,8 @@ Duration: ~2 days
 | `src/lib/offline/db.test.ts` | P8 |
 | `src/lib/offline/audioCache.test.ts` | P8 |
 | `src/lib/offline/pendingQueue.test.ts` | P8 |
+| `src/lib/offline/extras.test.ts` | P8 (new: getCourse, removeCourse, deleteAudioByUrls) |
+| `src/lib/offline/sw.test.ts` | P8 (preexisting) |
 | `app-mobile/src/cache/storyCache.test.ts` | P8 |
 | `app-mobile/src/cache/audioCache.test.ts` | P8 |
 | `app-mobile/src/cache/imageCache.test.ts` | P8 |

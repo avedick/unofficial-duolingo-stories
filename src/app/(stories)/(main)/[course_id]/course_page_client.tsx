@@ -14,6 +14,7 @@ import { hasNoAudioCourseTag } from "@/lib/course-tags";
 import CourseInterestCard from "./course_interest_card";
 import Link from "next/link";
 import { authClient } from "@/lib/auth-client";
+import { DownloadCourseButton } from "@/components/DownloadButton";
 
 function SetTitle({ children }: { children: React.ReactNode }) {
   return (
@@ -324,31 +325,45 @@ export default function CoursePageClient({
         />
         {showNoNativeWarning ? <NoNativeWarning /> : null}
         {!noAudioCourse ? (
-          <div
-            className="mx-auto mb-6 flex w-full max-w-[720px] cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--overview-hr)] px-4 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--overview-hr)]"
-            role="button"
-            tabIndex={0}
-            aria-pressed={listeningMode}
-            onClick={toggleListeningMode}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                toggleListeningMode();
-              }
-            }}
-          >
-            <div>
-              <div className="font-bold">Listening mode (skip questions)</div>
-              <div className="text-[calc(13/16*1rem)] text-[var(--text-color-dim)]">
-                Opens stories in autoplay and skips interactive questions.
-              </div>
-            </div>
+          <div className="mx-auto mb-6 flex w-full max-w-[720px] flex-col gap-3">
             <div
-              onClick={(e) => {
-                e.stopPropagation();
+              className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--overview-hr)] px-4 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--overview-hr)]"
+              role="button"
+              tabIndex={0}
+              aria-pressed={listeningMode}
+              onClick={toggleListeningMode}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  toggleListeningMode();
+                }
               }}
             >
-              <Switch checked={listeningMode} onClick={toggleListeningMode} />
+              <div>
+                <div className="font-bold">Listening mode (skip questions)</div>
+                <div className="text-[calc(13/16*1rem)] text-[var(--text-color-dim)]">
+                  Opens stories in autoplay and skips interactive questions.
+                </div>
+              </div>
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                }}
+              >
+                <Switch checked={listeningMode} onClick={toggleListeningMode} />
+              </div>
+            </div>
+            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--overview-hr)] px-4 py-3">
+              <div>
+                <div className="font-bold">Offline access</div>
+                <div className="text-[calc(13/16*1rem)] text-[var(--text-color-dim)]">
+                  Download all stories for offline reading.
+                </div>
+              </div>
+              <DownloadCourseButton
+                courseShort={course_id}
+                storyCount={course.stories.length}
+              />
             </div>
           </div>
         ) : null}
@@ -383,6 +398,7 @@ export default function CoursePageClient({
                   story={story}
                   done={doneMap[story.id]}
                   listeningMode={listeningMode}
+                  courseShort={course_id}
                 />
               </li>
             ))}

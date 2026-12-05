@@ -1,0 +1,13 @@
+Проведи аудит Phase 2 — Service Worker Enhancement в проекте.
+
+Проверь:
+1. public/sw.js — стратегии CacheFirst, NetworkFirst и StaleWhileRevalidate.
+2. Работу public/offline.html.
+3. Регистрацию Service Worker.
+4. Кэширование аудио и иллюстраций.
+5. Тесты src/lib/offline/sw.test.ts.
+6. Соответствие требованиям openspec/changes/offline-mode/tasks.md.
+
+Ничего не изменяй. Не создавай коммиты. Не начинай Phase 3.
+
+В конце составь отчёт: что работает, что сломано, чего не хватает и какие исправления нужны. Укажи, какие проверки действительно выполнил.

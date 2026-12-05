@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { Workbox } from "workbox-window";
 
 /**
@@ -13,6 +13,8 @@ import type { Workbox } from "workbox-window";
  * client side for ergonomic registration and lifecycle events.
  */
 export function ServiceWorkerRegistration() {
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
       return;
@@ -32,13 +34,7 @@ export function ServiceWorkerRegistration() {
           notified = true;
 
           if (event.isUpdate) {
-            if (
-              window.confirm(
-                "A new version of Duostories is available. Refresh to update?",
-              )
-            ) {
-              window.location.reload();
-            }
+            setUpdateAvailable(true);
           }
         });
 
@@ -66,5 +62,59 @@ export function ServiceWorkerRegistration() {
     init();
   }, []);
 
-  return null;
+  if (!updateAvailable) return null;
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        bottom: "1rem",
+        right: "1rem",
+        zIndex: 9999,
+        background: "#1cb0f6",
+        color: "#fff",
+        padding: "0.75rem 1rem",
+        borderRadius: "8px",
+        boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
+        display: "flex",
+        alignItems: "center",
+        gap: "0.75rem",
+        fontFamily:
+          "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        fontSize: "0.875rem",
+        lineHeight: 1.4,
+      }}
+    >
+      <span>A new version is available.</span>
+      <button
+        onClick={() => window.location.reload()}
+        style={{
+          background: "#fff",
+          color: "#1cb0f6",
+          border: "none",
+          borderRadius: "4px",
+          padding: "0.3rem 0.6rem",
+          cursor: "pointer",
+          fontWeight: 600,
+          fontSize: "0.8rem",
+        }}
+      >
+        Refresh
+      </button>
+      <button
+        onClick={() => setUpdateAvailable(false)}
+        style={{
+          background: "transparent",
+          color: "#fff",
+          border: "1px solid rgba(255,255,255,0.5)",
+          borderRadius: "4px",
+          padding: "0.3rem 0.6rem",
+          cursor: "pointer",
+          fontSize: "0.8rem",
+        }}
+      >
+        Dismiss
+      </button>
+    </div>
+  );
 }

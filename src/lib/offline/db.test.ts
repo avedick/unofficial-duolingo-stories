@@ -378,6 +378,16 @@ test("saveStory accepts undefined lastModified", async () => {
   assert.equal(result.lastModified, undefined);
 });
 
+// ── isOnline SSR guard ────────────────────────────────────────────────────
+
+test("isOnline returns true when navigator is undefined (SSR)", () => {
+  const db = getStoryCacheDB();
+  const result = db.isOnline();
+  // In Node.js test environment, navigator is not global,
+  // so the SSR guard should return true.
+  assert.equal(result, true);
+});
+
 // ── Serialization fidelity ─────────────────────────────────────────────────
 
 test("story data preserves all Convex fields after round-trip", async () => {
