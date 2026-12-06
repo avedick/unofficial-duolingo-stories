@@ -1,6 +1,6 @@
 # Proposal: Offline Mode with Story Caching and Progress Sync
 
-**Status:** Draft  
+**Status:** Archived (Web Phases 1-4 completed; remaining web gaps closed in `2026-12-06-offline-mode-complete`; Mobile Phases 5-7 deferred as out of scope for the web assignment)  
 **Version:** 1.0  
 **Date:** 2026-12-03  
 
