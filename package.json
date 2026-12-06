@@ -10,6 +10,7 @@
     "start": "next start",
     "test": "pnpm exec tsx --test 'src/**/*.test.ts' 'scripts/**/*.test.ts'",
     "test:convex": "vitest run --config vitest.config.mts",
+    "test:e2e": "playwright test --config e2e/playwright.config.ts",
     "test:mobile": "vitest run --config vitest.mobile.config.mts",
     "format": "pnpm exec biome format src convex --write",
     "format:check": "pnpm exec biome format src convex",
@@ -85,6 +86,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
     "@edge-runtime/vm": "^5.0.0",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/hast": "^3.0.5",
     "@types/mdx": "^2.0.14",

@@ -39,11 +39,11 @@
 *Commits:* 1 commit — `test: add Playwright E2E tests for offline lifecycle`
 *Tests:* `pnpm test:e2e`
 
-- [ ] 4.1 Set up Playwright infrastructure — create `e2e/playwright.config.ts`, `e2e/fixtures/sw-test-helper.ts`, add `pnpm test:e2e` script to package.json, add playwright to devDependencies. Verify: `pnpm exec playwright install chromium` succeeds, `pnpm test:e2e` starts server
-- [ ] 4.2 Write SW registration tests — `"SW registers on page load"`, `"No console errors during SW registration"`. Verify: `pnpm test:e2e` — both tests pass
-- [ ] 4.3 Write download tests — `"Download course completes"`, `"Download story completes individually"`, `"Download progress updates"`. Verify: `pnpm test:e2e` — all three tests pass
-- [ ] 4.4 Write offline reading and audio tests — `"Story renders from cache offline"`, `"Uncached story shows offline message"`, `"Audio plays from cached data offline"`. Verify: `pnpm test:e2e` — all three tests pass
-- [ ] 4.5 Write sync and lifecycle tests — `"Offline completion syncs on reconnect"`, `"No duplicate entries after sync"`, `"Zero console errors in full lifecycle"`. Verify: `pnpm test:e2e` — all three tests pass
+- [x] 4.1 Set up Playwright infrastructure — create `e2e/playwright.config.ts`, `e2e/fixtures/sw-test-helper.ts`, add `pnpm test:e2e` script to package.json, add playwright to devDependencies. Verify: `pnpm exec playwright install chromium` succeeds, `pnpm test:e2e` starts server
+- [x] 4.2 Write SW registration tests — `"SW registers on page load"`, `"No console errors during SW registration"`. Verify: `pnpm test:e2e` — both tests pass
+- [x] 4.3 Write download tests — `"Download course completes"`, `"Download story completes individually"`, `"Download progress updates"`. Verify: `pnpm test:e2e` — all three tests pass
+- [x] 4.4 Write offline reading and audio tests — `"Story renders from cache offline"`, `"Uncached story shows offline message"`, `"Audio plays from cached data offline"`. Verify: `pnpm test:e2e` — all three tests pass
+- [x] 4.5 Write sync and lifecycle tests — `"Offline completion syncs on reconnect"`, `"No duplicate entries after sync"`, `"Zero console errors in full lifecycle"`. Verify: `pnpm test:e2e` — all three tests pass
 
 ---
 

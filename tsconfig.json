@@ -44,6 +44,7 @@
   "exclude": [
     "node_modules",
     "app-mobile",
+    "e2e",
     "**/cypress/**/*.ts",
     ".next/dev/types/**/*.ts"
   ]
