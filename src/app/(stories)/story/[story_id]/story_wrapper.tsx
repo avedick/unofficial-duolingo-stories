@@ -24,6 +24,11 @@ import { flushPendingQueue } from "@/lib/offline/pendingQueue";
 import type { PendingOperation } from "@/lib/offline/db";
 import { useStoryCache } from "@/lib/offline/useOfflineCache";
 import type { CachedStoryData } from "@/lib/offline/db";
+import {
+  getDeviceUserAgent,
+  getOrCreateDeviceId,
+  OFFLINE_STORAGE_VERSION,
+} from "@/lib/offline/deviceId";
 
 // Read on the client so the server-rendered story page stays cacheable.
 function readHideStoryQuestionsCookie() {
@@ -58,6 +63,10 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   const searchParams = useSearchParams();
   const convexAuth = useConvexAuth();
   const recordStoryDone = useMutation(api.storyDone.recordStoryDone);
+  const registerDevice = useMutation(api.offlineSync.registerDevice);
+  const recordSyncCheckpoint = useMutation(
+    api.offlineSync.recordSyncCheckpoint,
+  );
   const [highlight_name, setHighlightName] = React.useState<string[]>([]);
   const [hideNonHighlighted, setHideNonHighlighted] = React.useState(false);
   const [effectiveHideStoryQuestions, setEffectiveHideStoryQuestions] =
@@ -180,6 +189,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   // Auto-flush pending queue when coming back online
   React.useEffect(() => {
     const handleOnline = async () => {
+      let syncedAny = false;
       try {
         await flushPendingQueue(async (op: PendingOperation) => {
           if (op.type === "completion") {
@@ -193,6 +203,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
                   legacyStoryId: payload.storyId,
                   time: payload.time ?? Date.now(),
                 });
+                syncedAny = true;
                 return { ok: true };
               } catch (error) {
                 return {
@@ -204,6 +215,20 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
           }
           return { ok: true };
         });
+
+        if (syncedAny) {
+          const deviceId = getOrCreateDeviceId();
+          try {
+            await recordSyncCheckpoint({ deviceId });
+          } catch {
+            await registerDevice({
+              deviceId,
+              userId: sessionUser?.id ? String(sessionUser.id) : undefined,
+              userAgent: getDeviceUserAgent(),
+              storageVersion: OFFLINE_STORAGE_VERSION,
+            }).catch(() => {});
+          }
+        }
       } catch {
         // Silently retry on next online event
       }
@@ -211,7 +236,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
 
     window.addEventListener("online", handleOnline);
     return () => window.removeEventListener("online", handleOnline);
-  }, [recordStoryDone]);
+  }, [recordStoryDone, recordSyncCheckpoint, registerDevice, sessionUser?.id]);
 
   async function completeStoryOnce() {
     if (!completionAuthReady) return false;

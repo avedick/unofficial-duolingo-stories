@@ -1,13 +1,41 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { useMutation } from "convex/react";
+import { api } from "@convex/_generated/api";
+import { authClient } from "@/lib/auth-client";
 import { getStoryCacheDB } from "./db";
+import {
+  getDeviceUserAgent,
+  getOrCreateDeviceId,
+  OFFLINE_STORAGE_VERSION,
+} from "./deviceId";
 
 export function OfflineIndicator() {
   const [isOnline, setIsOnline] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
   const [showTooltip, setShowTooltip] = useState(false);
+  const registerDevice = useMutation(api.offlineSync.registerDevice);
+  const { data: session, isPending: isSessionPending } = authClient.useSession();
+  const registeredKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isOnline || isSessionPending) return;
+    const userId = session?.user?.id ? String(session.user.id) : undefined;
+    const registrationKey = userId ?? "anonymous";
+    if (registeredKeyRef.current === registrationKey) return;
+    registeredKeyRef.current = registrationKey;
+
+    void registerDevice({
+      deviceId: getOrCreateDeviceId(),
+      userId,
+      userAgent: getDeviceUserAgent(),
+      storageVersion: OFFLINE_STORAGE_VERSION,
+    }).catch(() => {
+      registeredKeyRef.current = null;
+    });
+  }, [isOnline, isSessionPending, session?.user?.id, registerDevice]);
 
   const refreshCounts = useCallback(async () => {
     try {
