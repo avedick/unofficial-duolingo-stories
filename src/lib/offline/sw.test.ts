@@ -77,6 +77,18 @@ function shouldServeOfflineFallback(accept: string): boolean {
   return accept.includes("text/html");
 }
 
+// ── Offline page type detection (mirrors generateOfflinePage) ──────────
+
+type PageType = "story" | "course" | "downloads" | "home" | "default";
+
+function detectPageType(pathname: string): PageType {
+  if (/^\/story\/\d+$/.test(pathname)) return "story";
+  if (/^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)) return "course";
+  if (pathname === "/downloads" || pathname.startsWith("/downloads/")) return "downloads";
+  if (pathname === "/" || pathname === "") return "home";
+  return "default";
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────
 
 describe("Service Worker routing", () => {
@@ -380,5 +392,49 @@ describe("Strategy semantics", () => {
 
     const ill = getRouteStrategy("https://stories-cdn.duolingo.com/i.svg");
     assert.equal(ill?.strategy, "staleWhileRevalidate");
+  });
+});
+
+describe("Offline page type detection", () => {
+  it("detects / as home", () => {
+    assert.equal(detectPageType("/"), "home");
+  });
+
+  it("detects empty path as home", () => {
+    assert.equal(detectPageType(""), "home");
+  });
+
+  it("detects /downloads as downloads", () => {
+    assert.equal(detectPageType("/downloads"), "downloads");
+  });
+
+  it("detects /downloads/ as downloads", () => {
+    assert.equal(detectPageType("/downloads/"), "downloads");
+  });
+
+  it("detects /story/123 as story", () => {
+    assert.equal(detectPageType("/story/123"), "story");
+  });
+
+  it("detects /es-en as course", () => {
+    assert.equal(detectPageType("/es-en"), "course");
+  });
+
+  it("detects /es-en/ as course", () => {
+    assert.equal(detectPageType("/es-en/"), "course");
+  });
+
+  it("detects /es-en?foo=bar as course", () => {
+    assert.equal(detectPageType("/es-en?foo=bar"), "course");
+  });
+
+  it("detects /en-es/vocabulary as course", () => {
+    assert.equal(detectPageType("/en-es/vocabulary"), "course");
+  });
+
+  it("detects unknown paths as default", () => {
+    assert.equal(detectPageType("/unknown"), "default");
+    assert.equal(detectPageType("/login"), "default");
+    assert.equal(detectPageType("/admin"), "default");
   });
 });
