@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test";
 import "fake-indexeddb/auto";
 
 import { getStoryCacheDB, resetStoryCacheDB } from "./db";
-import { AudioCache, resetAudioCache } from "./audioCache";
+import { AudioCache, resetAudioCache, resolveOfflineAudioUrl } from "./audioCache";
 
 afterEach(async () => {
   resetAudioCache();
@@ -272,4 +272,29 @@ test("clearAll removes audio and cleans up blob URLs", async () => {
     undefined,
     "audio should be removed from IndexedDB",
   );
+});
+
+// ── resolveOfflineAudioUrl ──────────────────────────────────────────────────
+
+test("resolveOfflineAudioUrl returns blob URL for cached audio", async () => {
+  const db = getStoryCacheDB();
+  await db.cacheAudio("audio/test.mp3", new ArrayBuffer(20), "audio/mpeg");
+
+  const url = await resolveOfflineAudioUrl("audio/test.mp3");
+  assert.ok(url, "should return a blob URL");
+  assert.ok(url.startsWith("blob:"), "should start with blob:");
+});
+
+test("resolveOfflineAudioUrl returns null for uncached audio", async () => {
+  const url = await resolveOfflineAudioUrl("audio/nonexistent.mp3");
+  assert.equal(url, null);
+});
+
+test("resolveOfflineAudioUrl returns cached blob URL on repeated calls", async () => {
+  const db = getStoryCacheDB();
+  await db.cacheAudio("audio/test.mp3", new ArrayBuffer(20), "audio/mpeg");
+
+  const url1 = await resolveOfflineAudioUrl("audio/test.mp3");
+  const url2 = await resolveOfflineAudioUrl("audio/test.mp3");
+  assert.equal(url1, url2, "should return same blob URL");
 });

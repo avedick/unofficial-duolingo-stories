@@ -155,6 +155,17 @@ export function resetAudioCache(): void {
 }
 
 /**
+ * Resolve an audio URL to a cached blob URL if available.
+ * Returns the blob URL if cached, otherwise null.
+ * This is a standalone helper that can be used outside of React.
+ */
+export async function resolveOfflineAudioUrl(
+  url: string,
+): Promise<string | null> {
+  return getAudioCache().getCachedAudioUrl(url);
+}
+
+/**
  * React hook for audio caching.
  * Returns audio playback URLs with caching support.
  */

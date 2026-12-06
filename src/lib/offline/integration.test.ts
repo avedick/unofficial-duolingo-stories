@@ -220,3 +220,37 @@ test("offline flow: cache size calculation", async () => {
     "Cache size should include story JSON (~0 bytes) + audio (50) + illustration (100)",
   );
 });
+
+test("offline flow: story saved on online load can be read offline", async () => {
+  const db = getStoryCacheDB();
+
+  // Simulate online: save story to cache
+  await db.saveStory(42, SAMPLE_STORY, "2026-01-01T00:00:00Z");
+
+  // Simulate offline: read from cache
+  const cached = await db.getStory(42);
+  assert.ok(cached, "Story should be readable from cache when offline");
+  assert.equal(cached.storyId, 42);
+  assert.equal(cached.data.from_language_name, "Test Story");
+  assert.equal(cached.lastModified, "2026-01-01T00:00:00Z");
+});
+
+test("offline flow: online save updates existing cache entry", async () => {
+  const db = getStoryCacheDB();
+
+  // First save
+  await db.saveStory(42, SAMPLE_STORY);
+  const first = await db.getStory(42);
+  assert.ok(first);
+  const firstFetched = first.lastFetched;
+
+  // Second save simulates re-visiting the story online
+  await new Promise((r) => setTimeout(r, 10)); // ensure time passes
+  await db.saveStory(42, SAMPLE_STORY);
+  const second = await db.getStory(42);
+  assert.ok(second);
+  assert.ok(
+    second.lastFetched > firstFetched,
+    "lastFetched should update on re-save",
+  );
+});

@@ -4,6 +4,7 @@ import type {
   StoryElementHeader,
   Audio,
 } from "@/components/editor/story/syntax_parser_types";
+import { getAudioCache } from "@/lib/offline/audioCache";
 
 declare global {
   interface Window {
@@ -61,6 +62,24 @@ export default function useAudio(
     window.playing_audio = [];
 
     try {
+      let playUrl = audio.url;
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.onLine === "boolean" &&
+        !navigator.onLine
+      ) {
+        const cachedUrl = await getAudioCache().getCachedAudioUrl(audio.url);
+        if (cachedUrl) {
+          playUrl = cachedUrl;
+        }
+      }
+
+      const audioUrl =
+        playUrl.startsWith("blob") || playUrl.startsWith("http")
+          ? playUrl
+          : `https://ptoqrnbx8ghuucmt.public.blob.vercel-storage.com/${playUrl}`;
+
+      audioObject.src = audioUrl;
       audioObject.pause();
       audioObject.load();
       audioObject.currentTime = 0;

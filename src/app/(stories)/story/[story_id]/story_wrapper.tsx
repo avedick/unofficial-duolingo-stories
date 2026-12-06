@@ -22,6 +22,8 @@ import {
 import { getStoryCacheDB } from "@/lib/offline/db";
 import { flushPendingQueue } from "@/lib/offline/pendingQueue";
 import type { PendingOperation } from "@/lib/offline/db";
+import { useStoryCache } from "@/lib/offline/useOfflineCache";
+import type { CachedStoryData } from "@/lib/offline/db";
 
 // Read on the client so the server-rendered story page stays cacheable.
 function readHideStoryQuestionsCookie() {
@@ -93,6 +95,28 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
         }
       : "skip",
   );
+
+  // === Offline cache integration ===
+  const [isOnline, setIsOnline] = React.useState(true);
+  React.useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    setIsOnline(navigator.onLine);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  const { data: cachedData, isFromCache } = useStoryCache(
+    story.id,
+    isOnline ? (story as unknown as CachedStoryData) : undefined,
+    isOnline,
+  );
+
   const savedStoryPreferences = useQuery(
     api.userPreferences.getCurrentStoryPreferences,
     convexAuth.isAuthenticated ? {} : "skip",
