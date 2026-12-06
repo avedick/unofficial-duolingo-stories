@@ -72,6 +72,25 @@ function useDarkLight() {
   };
 }
 
+function useIsOnline() {
+  const [isOnline, setIsOnline] = useState(true);
+
+  useEffect(() => {
+    setIsOnline(navigator.onLine);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  return isOnline;
+}
+
 export function LogInButton() {
   const router = useRouter();
   return (
@@ -97,6 +116,7 @@ export function LoggedInButton({
 }) {
   //const { data: session } = useSession();
   const controls = useDarkLight();
+  const isOnline = useIsOnline();
   const router = useRouter();
 
   const segment = useSelectedLayoutSegments();
@@ -239,13 +259,15 @@ export function LoggedInButton({
         <MenuSeparator />
         <MenuItem
           data-cy="user-logout"
+          disabled={!isOnline}
           onSelect={async () => {
+            if (!isOnline) return;
             await authClient.signOut();
             resetPostHogUser();
             window.location.href = "/";
           }}
         >
-          Log out
+          {isOnline ? "Log out" : "Log out (offline)"}
         </MenuItem>
       </MenuContent>
     </Menu>
