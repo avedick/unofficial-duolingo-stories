@@ -20,9 +20,9 @@
 *Commits:* 1 commit — `feat: add user_devices table and offlineSync queries`
 *Tests:* `pnpm test:convex`
 
-- [ ] 2.1 Add user_devices table to convex/schema.ts — define with fields: deviceId, userId, userAgent, lastSyncAt, createdAt, storageVersion. Add indexes by_device_id and by_user_id. Verify: `pnpm typecheck` passes, `pnpm convex dev --once` exits successfully
-- [ ] 2.2 Create convex/offlineSync.ts — export `registerDevice` (mutation, upsert), `recordSyncCheckpoint` (mutation, update lastSyncAt), `getDeltaSince` (query, return stories modified after timestamp). Verify: `pnpm typecheck` passes, `pnpm convex dev --once` compiles
-- [ ] 2.3 Write Convex tests for offlineSync.ts — test device registration (create + update), sync checkpoint update, delta query with modified/empty/deleted stories. Verify: `pnpm test:convex` — all new tests pass
+- [x] 2.1 Add user_devices table to convex/schema.ts — define with fields: deviceId, userId, userAgent, lastSyncAt, createdAt, storageVersion. Add indexes by_device_id and by_user_id. Verify: `pnpm typecheck` passes, `pnpm convex dev --once` exits successfully
+- [x] 2.2 Create convex/offlineSync.ts — export `registerDevice` (mutation, upsert), `recordSyncCheckpoint` (mutation, update lastSyncAt), `getDeltaSince` (query, return stories modified after timestamp). Verify: `pnpm typecheck` passes, `pnpm convex dev --once` compiles
+- [x] 2.3 Write Convex tests for offlineSync.ts — test device registration (create + update), sync checkpoint update, delta query with modified/empty/deleted stories. Verify: `pnpm test:convex` — all new tests pass
 
 ## Stage 3: Compression, Timeouts, and Resume
 

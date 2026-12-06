@@ -282,6 +282,17 @@ export default defineSchema({
       "courseId",
     ]),
 
+  user_devices: defineTable({
+    deviceId: v.string(),
+    userId: v.optional(v.string()),
+    userAgent: v.string(),
+    lastSyncAt: v.number(),
+    createdAt: v.number(),
+    storageVersion: v.number(),
+  })
+    .index("by_device_id", ["deviceId"])
+    .index("by_user_id", ["userId"]),
+
   story_approval: defineTable({
     storyId: v.id("stories"),
     legacyUserId: v.optional(v.number()),
