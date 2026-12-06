@@ -106,8 +106,9 @@ pnpm --dir app-mobile typecheck
 
 | Категория | Команда | Инструмент | Покрытие |
 |-----------|---------|------------|----------|
-| Convex-функции | `pnpm test:convex` | Vitest + `convex-test` + edge-runtime | `convex/**/*.test.ts` (20 файлов) |
+| Convex-функции | `pnpm test:convex` | Vitest + `convex-test` + edge-runtime | `convex/**/*.test.ts` (22 файла) |
 | Web-компоненты | `pnpm test` | Node.js `tsx --test` | `src/**/*.test.ts`, `scripts/**/*.test.ts` (~40 файлов) |
+| E2E (Playwright) | `pnpm test:e2e` | Playwright | `e2e/**/*.spec.ts` (1 файл) |
 | Мобильное приложение | `pnpm test:mobile` | Vitest (node) | `app-mobile/**/*.test.ts` (5 файлов) |
 
 ```bash
@@ -117,11 +118,14 @@ pnpm test:convex
 # Запустить web-тесты
 pnpm test
 
+# Запустить E2E-тесты (Playwright)
+pnpm test:e2e
+
 # Запустить мобильные тесты
 pnpm test:mobile
 
 # Запустить все
-pnpm test && pnpm test:convex && pnpm test:mobile
+pnpm test && pnpm test:convex && pnpm test:e2e && pnpm test:mobile
 ```
 
 **Написание Convex-тестов**: используется `convex-test` + Vitest. Конфигурация в `vitest.config.mts` (`environment: "edge-runtime"`). Файлы тестов лежат внутри `convex/`, используют `import.meta.glob` для обнаружения модулей.
@@ -156,6 +160,7 @@ pnpm test && pnpm test:convex && pnpm test:mobile
 │   ├── storyDone.ts        # Запись прогресса
 │   ├── storyWrite.ts       # Запись/редактирование историй
 │   ├── storyPublicContent.ts # Публичный контент историй
+│   ├── offlineSync.ts      # Регистрация устройств, синхронизация дельт (офлайн)
 │   ├── http.ts             # HTTP-эндпоинты
 │   └── *.ts                # Прочие query/mutation/action
 ├── app-mobile/             # Expo (React Native) мобильное приложение
