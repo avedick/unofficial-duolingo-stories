@@ -40,6 +40,44 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "get-cached-story-count") {
+    event.waitUntil(
+      (async () => {
+        try {
+          const req = indexedDB.open("duostories-offline", 1);
+          req.onsuccess = () => {
+            const tx = req.result.transaction("stories", "readonly");
+            const countReq = tx.objectStore("stories").count();
+            countReq.onsuccess = () => {
+              event.source?.postMessage({ type: "cached-story-count", count: countReq.result });
+            };
+          };
+        } catch {}
+      })(),
+    );
+    return;
+  }
+
+  if (event.data?.type === "get-pending-queue-count") {
+    event.waitUntil(
+      (async () => {
+        try {
+          const req = indexedDB.open("duostories-offline", 1);
+          req.onsuccess = () => {
+            const tx = req.result.transaction("pendingQueue", "readonly");
+            const countReq = tx.objectStore("pendingQueue").count();
+            countReq.onsuccess = () => {
+              event.source?.postMessage({ type: "pending-queue-count", count: countReq.result });
+            };
+          };
+        } catch {}
+      })(),
+    );
+    return;
+  }
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);

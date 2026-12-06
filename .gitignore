@@ -71,3 +71,5 @@ discord_roles/log-archive/
 skills/*
 __pycache__/
 discord_roles/.codex_home/
+
+test-results/
