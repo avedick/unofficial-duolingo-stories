@@ -346,3 +346,19 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Особенности запуска тестов и проверок на Windows (PowerShell)
+
+- **Unit- и интеграционные тесты (`pnpm test`):** скрипт в `package.json` использует одинарные кавычки (`'src/**/*.test.ts'`), которые `cmd.exe` на Windows не разворачивает (находится 0 тестов). В PowerShell передавайте список файлов явно:
+  ```powershell
+  $files = Get-ChildItem src, scripts -Recurse -Include *.test.ts,*.test.tsx | Select-Object -ExpandProperty FullName
+  pnpm exec tsx --test @files
+  ```
+- **Тесты Convex (`pnpm test:convex`):** при параллельном старте 22 изолированных воркеров Vitest на Windows отдельные тесты (`adminUserPassword.test.ts`, `storyApproval.test.ts`) могут падать по стандартному таймауту 5000 мс. Запускайте с увеличенным таймаутом:
+  ```powershell
+  pnpm exec vitest run --config vitest.config.mts --testTimeout=15000
+  ```
+- **Линтер (`pnpm lint`):** `format:check` на Windows может реагировать на переносы строк `CRLF` в нетронутых файлах. Для чистой проверки правил кода запускайте напрямую:
+  ```powershell
+  pnpm exec biome lint src convex
+  ```
