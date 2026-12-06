@@ -49,6 +49,7 @@ import type * as lib_storyCrossLinks from "../lib/storyCrossLinks.js";
 import type * as localization from "../localization.js";
 import type * as localizationWrite from "../localizationWrite.js";
 import type * as lookupTables from "../lookupTables.js";
+import type * as offlineSync from "../offlineSync.js";
 import type * as recentStories from "../recentStories.js";
 import type * as roles from "../roles.js";
 import type * as siteCache from "../siteCache.js";
@@ -114,6 +115,7 @@ declare const fullApi: ApiFromModules<{
   localization: typeof localization;
   localizationWrite: typeof localizationWrite;
   lookupTables: typeof lookupTables;
+  offlineSync: typeof offlineSync;
   recentStories: typeof recentStories;
   roles: typeof roles;
   siteCache: typeof siteCache;

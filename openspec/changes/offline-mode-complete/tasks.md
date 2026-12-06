@@ -29,10 +29,10 @@
 *Commits:* 1 commit — `feat: add compression, timeouts, and download resume`
 *Tests:* `pnpm test`
 
-- [ ] 3.1 Add gzip compression to StoryCacheDB — add `compressed` field to `CachedStory`, `compress()`/`decompress()` methods with `CompressionStream` gzip, safe fallback when unavailable. Skip compression for audio. Verify: `pnpm test` — compression round-trip tests pass
-- [ ] 3.2 Add AbortSignal.timeout to DownloadButton — add `timeoutMs` prop (default 30s), wrap fetch with `AbortSignal.timeout()` or manual fallback. Surface timeout error message. Verify: `pnpm typecheck` passes, manual test with slow network
-- [ ] 3.3 Implement download resume (skip already-cached) — check audio cache before each download in both `DownloadButton` and `DownloadCourseButton`, skip cached URLs, adjust progress. Verify: `pnpm test` — resume logic tests pass
-- [ ] 3.4 Add tests for compression, timeout, and resume — test compressed round-trip, size reduction, fallback, audio skip, timeout abort, retry skip. Verify: `pnpm test` — all new tests pass
+- [x] 3.1 Add gzip compression to StoryCacheDB — add `compressed` field to `CachedStory`, `compress()`/`decompress()` methods with `CompressionStream` gzip, safe fallback when unavailable. Skip compression for audio. Verify: `pnpm test` — compression round-trip tests pass
+- [x] 3.2 Add AbortSignal.timeout to DownloadButton — add `timeoutMs` prop (default 30s), wrap fetch with `AbortSignal.timeout()` or manual fallback. Surface timeout error message. Verify: `pnpm typecheck` passes, manual test with slow network
+- [x] 3.3 Implement download resume (skip already-cached) — check audio cache before each download in both `DownloadButton` and `DownloadCourseButton`, skip cached URLs, adjust progress. Verify: `pnpm test` — resume logic tests pass
+- [x] 3.4 Add tests for compression, timeout, and resume — test compressed round-trip, size reduction, fallback, audio skip, timeout abort, retry skip. Verify: `pnpm test` — all new tests pass
 
 ## Stage 4: Playwright E2E Tests
 

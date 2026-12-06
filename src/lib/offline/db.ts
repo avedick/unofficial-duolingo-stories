@@ -75,6 +75,10 @@ export interface CachedStory {
   lastModified?: string;
   size_bytes: number;
   course_short: string;
+  /** Whether the data field is gzip-compressed. */
+  compressed?: boolean;
+  /** Gzip-compressed JSON bytes — populated when compressed is true. */
+  compressedBytes?: ArrayBuffer | Uint8Array;
 }
 
 /**
@@ -214,13 +218,21 @@ export class StoryCacheDB {
     lastModified?: string,
   ): Promise<void> {
     const db = await this.getDb();
+    const dataStr = JSON.stringify(data);
+    const compressorAvailable = typeof CompressionStream !== "undefined";
+    const compressedBytes = compressorAvailable
+      ? await this.compress(dataStr)
+      : new TextEncoder().encode(dataStr);
+
     const story: CachedStory = {
       storyId,
       data,
       lastFetched: Date.now(),
       lastModified,
-      size_bytes: JSON.stringify(data).length,
+      size_bytes: compressedBytes.byteLength,
       course_short: data.course_short,
+      compressed: compressorAvailable,
+      compressedBytes,
     };
 
     try {
@@ -242,7 +254,37 @@ export class StoryCacheDB {
    */
   async getStory(storyId: number): Promise<CachedStory | undefined> {
     const db = await this.getDb();
-    return db.get("stories", storyId);
+    const story = await db.get("stories", storyId);
+    if (!story) return undefined;
+
+    // Decompress if stored compressed
+    if (story.compressed && story.compressedBytes) {
+      const decompressed = await this.decompress(
+        story.compressedBytes,
+        true,
+      );
+      story.data = JSON.parse(decompressed);
+    }
+
+    return story;
+  }
+
+  /**
+   * Get a cached story by ID without decompressing.
+   * Useful when only metadata fields (e.g. storyId, course_short) are needed.
+   */
+  async getStoryMeta(
+    storyId: number,
+  ): Promise<Pick<CachedStory, "storyId" | "course_short" | "size_bytes" | "compressed"> | undefined> {
+    const db = await this.getDb();
+    const story = await db.get("stories", storyId);
+    if (!story) return undefined;
+    return {
+      storyId: story.storyId,
+      course_short: story.course_short,
+      size_bytes: story.size_bytes,
+      compressed: story.compressed,
+    };
   }
 
   /**
@@ -804,6 +846,42 @@ export class StoryCacheDB {
     }
 
     return pruned;
+  }
+
+  // ─── Compression (gzip) ─────────────────────────────────────────
+
+  /**
+   * Compress a string to a gzip ArrayBuffer.
+   * Falls back to uncompressed bytes if CompressionStream is unavailable.
+   */
+  private async compress(data: string): Promise<ArrayBuffer | Uint8Array> {
+    if (typeof CompressionStream === "undefined") {
+      return new TextEncoder().encode(data);
+    }
+    const stream = new CompressionStream("gzip");
+    const writer = stream.writable.getWriter();
+    await writer.write(new TextEncoder().encode(data) as BufferSource);
+    await writer.close();
+    return await new Response(stream.readable).arrayBuffer();
+  }
+
+  /**
+   * Decompress a gzip ArrayBuffer back to a string.
+   * If wasCompressed is false, assumes raw bytes (fallback path).
+   */
+  private async decompress(
+    data: ArrayBuffer | Uint8Array,
+    wasCompressed: boolean,
+  ): Promise<string> {
+    if (!wasCompressed) return new TextDecoder().decode(data);
+    if (typeof DecompressionStream === "undefined") {
+      return new TextDecoder().decode(data);
+    }
+    const stream = new DecompressionStream("gzip");
+    const writer = stream.writable.getWriter();
+    await writer.write(data as BufferSource);
+    await writer.close();
+    return await new Response(stream.readable).text();
   }
 }
 

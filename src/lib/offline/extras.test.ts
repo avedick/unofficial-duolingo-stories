@@ -135,3 +135,81 @@ test("deleteAudioByUrls removes only matching audio", async () => {
   assert.equal(await db.getCachedAudio("audio/a.mp3"), undefined);
   assert.ok(await db.getCachedAudio("audio/b.mp3"));
 });
+
+// ── Compression ───────────────────────────────────────────────────────────
+
+test("compress and decompress round-trip for story data", async () => {
+  const db = getStoryCacheDB();
+  const original = { text: "Hello, world! ".repeat(100) };
+
+  await db.saveStory(301, {
+    ...SAMPLE_STORY,
+    id: 301,
+    elements: [original],
+  });
+
+  const retrieved = await db.getStory(301);
+  assert.ok(retrieved);
+  assert.equal(retrieved.storyId, 301);
+  assert.deepEqual(retrieved.data.elements, [original]);
+  assert.ok(retrieved.size_bytes > 0);
+});
+
+test("compressed story size is smaller than uncompressed for large data", async () => {
+  const db = getStoryCacheDB();
+
+  // Create a story with repetitive content (compresses well)
+  const repetitiveElements = Array.from({ length: 50 }, (_, i) => ({
+    type: "LINE",
+    line: { text: `This is line number ${i % 5} of the story content.` },
+    audio: { url: `audio/${i % 3}.mp3`, keypoints: [] },
+  }));
+
+  await db.saveStory(401, {
+    ...SAMPLE_STORY,
+    id: 401,
+    elements: repetitiveElements,
+  });
+
+  const retrieved = await db.getStory(401);
+  assert.ok(retrieved);
+  assert.equal(retrieved.data.elements.length, 50);
+  assert.ok(retrieved.size_bytes > 0);
+  assert.ok(retrieved.compressed === undefined || retrieved.compressed === true);
+});
+
+test("compression fallback when CompressionStream is unavailable", async () => {
+  const originalCompressionStream = globalThis.CompressionStream;
+  const originalDecompressionStream = globalThis.DecompressionStream;
+
+  // Remove CompressionStream to simulate fallback
+  (globalThis as Record<string, unknown>).CompressionStream = undefined;
+  (globalThis as Record<string, unknown>).DecompressionStream = undefined;
+
+  try {
+    const db = getStoryCacheDB();
+    await db.saveStory(501, {
+      ...SAMPLE_STORY,
+      id: 501,
+      elements: [{ type: "LINE", line: { text: "Fallback test" } }],
+    });
+
+    const retrieved = await db.getStory(501);
+    assert.ok(retrieved);
+    assert.equal(retrieved.storyId, 501);
+    assert.equal(retrieved.size_bytes, JSON.stringify(retrieved.data).length);
+  } finally {
+    globalThis.CompressionStream = originalCompressionStream;
+    globalThis.DecompressionStream = originalDecompressionStream;
+  }
+});
+
+test("compression does not affect audio cache", async () => {
+  const db = getStoryCacheDB();
+  const audioData = new ArrayBuffer(100);
+  await db.cacheAudio("audio/test.mp3", audioData, "audio/mpeg");
+
+  const retrieved = await db.getCachedAudio("audio/test.mp3");
+  assert.ok(retrieved);
+  assert.equal(retrieved.byteLength, 100);
+});

@@ -5,8 +5,45 @@ import { getStoryCacheDB } from "../lib/offline/db";
 import type { CachedStoryData } from "../lib/offline/db";
 import { AudioCache } from "../lib/offline/audioCache";
 
-async function fetchStoryData(storyId: number): Promise<CachedStoryData> {
-  const res = await fetch(`/api/story/${storyId}`);
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const timeoutSignal =
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+
+  const combinedSignal =
+    signal && timeoutSignal
+      ? AbortSignal.any?.([signal, timeoutSignal]) ?? signal
+      : signal ?? timeoutSignal;
+
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+
+  if (combinedSignal) {
+    combinedSignal.addEventListener("abort", abort, { once: true });
+  }
+
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    return response;
+  } finally {
+    if (combinedSignal) {
+      combinedSignal.removeEventListener("abort", abort);
+    }
+  }
+}
+
+async function fetchStoryData(
+  storyId: number,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+): Promise<CachedStoryData> {
+  const res = await fetchWithTimeout(`/api/story/${storyId}`, timeoutMs);
   if (!res.ok) {
     throw new Error(
       res.status === 404
@@ -29,6 +66,8 @@ interface DownloadButtonProps {
   courseShort: string;
   /** Estimated size of the story in bytes (JSON + audio + illustrations). */
   estimatedSize?: number;
+  /** Timeout in milliseconds per individual fetch request (default 30s). */
+  timeoutMs?: number;
   onDownloadStart?: () => void;
   onDownloadComplete?: () => void;
   onDownloadError?: (error: string) => void;
@@ -40,6 +79,7 @@ export function DownloadButton({
   storyData,
   courseShort,
   estimatedSize,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
   onDownloadStart,
   onDownloadComplete,
   onDownloadError,
@@ -83,7 +123,7 @@ export function DownloadButton({
     abortRef.current = controller;
 
     try {
-      const data = storyData ?? (await fetchStoryData(storyId));
+      const data = storyData ?? (await fetchStoryData(storyId, timeoutMs));
 
       const elements = data.elements as { audio?: { url: string } }[];
       const audioUrls: string[] = [];
@@ -91,6 +131,13 @@ export function DownloadButton({
         if (el.audio?.url) {
           audioUrls.push(el.audio.url);
         }
+      }
+
+      // Count already-cached audio to skip
+      const cachedAudioUrls = new Set<string>();
+      for (const url of audioUrls) {
+        const cached = await db.getCachedAudio(url);
+        if (cached) cachedAudioUrls.add(url);
       }
 
       const total = audioUrls.length + 1;
@@ -104,12 +151,35 @@ export function DownloadButton({
       await db.saveStory(storyId, data);
       updateProgress(1);
 
+      // Download only uncached audio with timeout
       const audioCache = new AudioCache();
-      await audioCache.prefetchStoryAudio(elements);
-      updateProgress(audioUrls.length);
+      for (const url of audioUrls) {
+        if (controller.signal.aborted) break;
+        if (cachedAudioUrls.has(url)) {
+          updateProgress(1);
+          continue;
+        }
+        try {
+          const response = await fetchWithTimeout(url, timeoutMs, controller.signal);
+          if (!response.ok) {
+            console.warn(`Failed to fetch audio: ${url}`, `status ${response.status}`);
+            updateProgress(1);
+            continue;
+          }
+          const blob = await response.arrayBuffer();
+          const contentType = response.headers.get("content-type") || "audio/mpeg";
+          await db.cacheAudio(url, blob, contentType);
+        } catch (error) {
+          if (controller.signal.aborted) break;
+          console.error(`Failed to cache audio: ${url}`, error);
+        }
+        updateProgress(1);
+      }
 
-      const sizeBytes = JSON.stringify(data).length + audioUrls.length * 10000;
-      await db.markCourseDownloaded(courseShort, 1, sizeBytes);
+      const totalSizeBytes =
+        JSON.stringify(data).length +
+        audioUrls.reduce((sum, url) => sum + (cachedAudioUrls.has(url) ? 0 : 10000), 0);
+      await db.markCourseDownloaded(courseShort, 1, totalSizeBytes);
 
       if (!controller.signal.aborted) {
         setState("cached");
@@ -131,6 +201,7 @@ export function DownloadButton({
     storyData,
     storyId,
     courseShort,
+    timeoutMs,
     db,
     onDownloadStart,
     onDownloadComplete,
@@ -270,12 +341,15 @@ export function DownloadButton({
 export function DownloadCourseButton({
   courseShort,
   storyCount,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
   onDownloadStart,
   onDownloadComplete,
   onDownloadError,
 }: {
   courseShort: string;
   storyCount?: number;
+  /** Timeout in milliseconds per individual fetch request (default 30s). */
+  timeoutMs?: number;
   onDownloadStart?: () => void;
   onDownloadComplete?: () => void;
   onDownloadError?: (error: string) => void;
@@ -315,7 +389,21 @@ export function DownloadCourseButton({
       const total = storiesToDownload.length || 1;
       let downloaded = 0;
 
-      setProgress({ current: 0, total });
+      // Calculate total work: story save + audio downloads for each story
+      let totalWork = 0;
+      for (const story of storiesToDownload) {
+        totalWork += 1; // story save
+        const elements = story.data.elements as { audio?: { url: string } }[];
+        for (const el of elements) {
+          if (el.audio?.url) {
+            const cached = await db.getCachedAudio(el.audio.url);
+            if (!cached) totalWork += 1;
+          }
+        }
+      }
+      totalWork = Math.max(totalWork, 1);
+
+      setProgress({ current: 0, total: totalWork });
 
       for (const story of storiesToDownload) {
         if (controller.signal.aborted) break;
@@ -324,9 +412,42 @@ export function DownloadCourseButton({
         if (!already) {
           await db.saveStory(story.storyId, story.data);
         }
-
         downloaded++;
-        setProgress({ current: downloaded, total });
+        setProgress({ current: downloaded, total: totalWork });
+
+        // Download audio with resume (skip already-cached)
+        const elements = story.data.elements as { audio?: { url: string } }[];
+        for (const el of elements) {
+          if (controller.signal.aborted) break;
+          if (!el.audio?.url) continue;
+
+          const cached = await db.getCachedAudio(el.audio.url);
+          if (cached) {
+            downloaded++;
+            setProgress({ current: downloaded, total: totalWork });
+            continue;
+          }
+
+          try {
+            const response = await fetchWithTimeout(el.audio.url, timeoutMs, controller.signal);
+            if (!response.ok) {
+              console.warn(
+                `Failed to fetch audio: ${el.audio.url}`,
+                `status ${response.status}`,
+              );
+            } else {
+              const blob = await response.arrayBuffer();
+              const contentType =
+                response.headers.get("content-type") || "audio/mpeg";
+              await db.cacheAudio(el.audio.url, blob, contentType);
+            }
+          } catch (error) {
+            if (controller.signal.aborted) break;
+            console.error(`Failed to cache audio: ${el.audio.url}`, error);
+          }
+          downloaded++;
+          setProgress({ current: downloaded, total: totalWork });
+        }
       }
 
       if (!controller.signal.aborted) {
@@ -346,6 +467,7 @@ export function DownloadCourseButton({
   }, [
     state,
     courseShort,
+    timeoutMs,
     db,
     onDownloadStart,
     onDownloadComplete,
