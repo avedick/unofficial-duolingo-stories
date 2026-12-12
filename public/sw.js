@@ -9,7 +9,7 @@
  *                          fall back to offline page (with IndexedDB reader) on miss/offline.
  */
 
-const CACHE_VERSION = "v3";
+const CACHE_VERSION = "v4";
 const CACHE_NAMES = {
   startUrl: `start-url-${CACHE_VERSION}`,
   nextStatic: `next-static-${CACHE_VERSION}`,
@@ -23,20 +23,36 @@ const CACHE_NAMES = {
 };
 
 const STATIC_IMAGE_RE = /\.(?:svg|png|jpe?g|webp|gif|ico|avif)$/i;
+const STATIC_AUDIO_RE = /\.(?:mp3|wav|ogg|m4a)$/i;
 const PRECACHE_IMAGES = [
   "/Duostories.svg",
   "/badges/app-store-badge.svg",
   "/badges/google-play-badge.png",
 ];
+const PRECACHE_STATIC = ["/darklight.js"];
+const PRECACHE_AUDIO = ["/sound_done.mp3"];
+
+function isOfflineEnv() {
+  return (
+    typeof self.navigator !== "undefined" &&
+    self.navigator.onLine === false
+  );
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       try {
-        const cache = await caches.open(CACHE_NAMES.images);
-        await Promise.allSettled(
-          PRECACHE_IMAGES.map((asset) => cache.add(asset)),
-        );
+        const [imgCache, staticCache, audioCache] = await Promise.all([
+          caches.open(CACHE_NAMES.images),
+          caches.open(CACHE_NAMES.nextStatic),
+          caches.open(CACHE_NAMES.audio),
+        ]);
+        await Promise.allSettled([
+          ...PRECACHE_IMAGES.map((asset) => imgCache.add(asset)),
+          ...PRECACHE_STATIC.map((asset) => staticCache.add(asset)),
+          ...PRECACHE_AUDIO.map((asset) => audioCache.add(asset)),
+        ]);
       } catch {
         // Ignore precache failures while offline
       }
@@ -124,17 +140,8 @@ self.addEventListener("fetch", (event) => {
     pathname === "/api/auth/list-accounts"
   ) {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches
-              .open(CACHE_NAMES.auth)
-              .then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(async () => {
+      (async () => {
+        const readCachedSession = async () => {
           const cache = await caches.open(CACHE_NAMES.auth);
           const cached = await cache.match(request);
           if (cached) return cached;
@@ -142,7 +149,25 @@ self.addEventListener("fetch", (event) => {
             status: 200,
             headers: { "Content-Type": "application/json" },
           });
-        }),
+        };
+
+        if (isOfflineEnv()) {
+          return readCachedSession();
+        }
+
+        try {
+          const response = await fetch(request);
+          if (response.ok) {
+            const clone = response.clone();
+            caches
+              .open(CACHE_NAMES.auth)
+              .then((cache) => cache.put(request, clone));
+          }
+          return response;
+        } catch {
+          return readCachedSession();
+        }
+      })(),
     );
     return;
   }
@@ -157,8 +182,21 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (pathname.startsWith("/_next/static/")) {
+  if (
+    pathname.startsWith("/_next/static/") ||
+    (url.origin === self.location.origin &&
+      (pathname === "/manifest.json" || pathname === "/darklight.js"))
+  ) {
     event.respondWith(cacheFirst(event, request, CACHE_NAMES.nextStatic));
+    return;
+  }
+
+  if (
+    url.origin === self.location.origin &&
+    !pathname.startsWith("/api/") &&
+    STATIC_AUDIO_RE.test(pathname)
+  ) {
+    event.respondWith(cacheFirst(event, request, CACHE_NAMES.audio));
     return;
   }
 
@@ -298,15 +336,17 @@ async function networkFirst(event, request, cacheName) {
 async function navigateCacheFirst(event, request, cacheName) {
   const cached = await fromCache(request, cacheName);
   if (cached) {
-    event.waitUntil(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            storeInCache(event, request, response, cacheName);
-          }
-        })
-        .catch(() => {}),
-    );
+    if (!isOfflineEnv()) {
+      event.waitUntil(
+        fetch(request)
+          .then((response) => {
+            if (response.ok) {
+              storeInCache(event, request, response, cacheName);
+            }
+          })
+          .catch(() => {}),
+      );
+    }
     return cached;
   }
 
@@ -324,15 +364,17 @@ async function navigateCacheFirst(event, request, cacheName) {
 async function staleWhileRevalidate(event, request, cacheName) {
   const cached = await fromCache(request, cacheName);
   if (cached) {
-    event.waitUntil(
-      fetch(request)
-        .then((response) => {
-          if (isCacheableResponse(response)) {
-            storeInCache(event, request, response, cacheName);
-          }
-        })
-        .catch(() => {}),
-    );
+    if (!isOfflineEnv()) {
+      event.waitUntil(
+        fetch(request)
+          .then((response) => {
+            if (isCacheableResponse(response)) {
+              storeInCache(event, request, response, cacheName);
+            }
+          })
+          .catch(() => {}),
+      );
+    }
     return cached;
   }
 

@@ -30,11 +30,24 @@ function getRouteStrategy(
     return { cacheName: "start-url", strategy: "networkFirst" };
   }
 
-  if (pathname.startsWith("/_next/static/")) {
+  const isSameOrigin = host === "duostories.org" || host.startsWith("localhost");
+
+  if (
+    pathname.startsWith("/_next/static/") ||
+    (isSameOrigin &&
+      (pathname === "/manifest.json" || pathname === "/darklight.js"))
+  ) {
     return { cacheName: "next-static", strategy: "cacheFirst" };
   }
 
-  const isSameOrigin = host === "duostories.org" || host.startsWith("localhost");
+  if (
+    isSameOrigin &&
+    !pathname.startsWith("/api/") &&
+    /\.(?:mp3|wav|ogg|m4a)$/i.test(pathname)
+  ) {
+    return { cacheName: "audio", strategy: "cacheFirst" };
+  }
+
   if (
     isSameOrigin &&
     (pathname === "/_next/image" ||
@@ -287,6 +300,24 @@ describe("Service Worker routing", () => {
         strategy: "staleWhileRevalidate",
       });
     }
+  });
+
+  it("routes /manifest.json, /darklight.js and local audio to cacheFirst", () => {
+    assert.deepEqual(getRouteStrategy("https://duostories.org/manifest.json"), {
+      cacheName: "next-static",
+      strategy: "cacheFirst",
+    });
+    assert.deepEqual(getRouteStrategy("https://duostories.org/darklight.js"), {
+      cacheName: "next-static",
+      strategy: "cacheFirst",
+    });
+    assert.deepEqual(
+      getRouteStrategy("https://duostories.org/sound_done.mp3", "no-cors"),
+      {
+        cacheName: "audio",
+        strategy: "cacheFirst",
+      },
+    );
   });
 
   it("routes same-origin static images and /_next/image to cacheFirst:images", () => {
