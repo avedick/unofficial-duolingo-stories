@@ -730,8 +730,18 @@ a:hover{text-decoration:underline}
 
       var elems = sd.elements || [];
       _lines = elems
-        .filter(function(e) { return e.type === "line"; })
-        .map(function(l) { return { t: l.text || "", r: l.hint || l.translation || "" }; });
+        .filter(function(e) { return e && (e.type === "line" || e.type === "LINE"); })
+        .map(function(l) {
+          var content = l.line && l.line.content ? l.line.content : null;
+          var speaker = l.line && l.line.characterName ? l.line.characterName + ": " : "";
+          var txt = (content && content.text) || l.text || "";
+          var hints = content && Array.isArray(content.hints) ? content.hints.join(" ") : "";
+          return {
+            t: txt ? speaker + txt : "",
+            r: hints || l.hint || l.translation || ""
+          };
+        })
+        .filter(function(item) { return item.t.length > 0; });
       _idx = 0;
       _sid = sid;
       _cs = cs;
