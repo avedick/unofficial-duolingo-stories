@@ -14,6 +14,14 @@ function getAnonymousId(courseShort: string) {
   return id;
 }
 
+function getValueKey(courseShort: string) {
+  return `course_interest_value:${courseShort}`;
+}
+
+function getPendingKey(courseShort: string) {
+  return `course_interest_pending:${courseShort}`;
+}
+
 export default function CourseInterestCard({
   courseShort,
   languageName,
@@ -24,6 +32,11 @@ export default function CourseInterestCard({
   completedAll: boolean;
 }) {
   const [anonymousId, setAnonymousId] = React.useState<string | null>(null);
+  const [isOnline, setIsOnline] = React.useState(true);
+  const [localInterested, setLocalInterested] = React.useState<boolean | null>(
+    null,
+  );
+  const [hasPendingSync, setHasPendingSync] = React.useState(false);
   const [isSaving, setIsSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const setInterest = useMutation(api.courseInterest.setForLearner);
@@ -34,27 +47,135 @@ export default function CourseInterestCard({
 
   React.useEffect(() => {
     setAnonymousId(getAnonymousId(courseShort));
+    const saved = window.localStorage.getItem(getValueKey(courseShort));
+    if (saved === "1" || saved === "0") {
+      setLocalInterested(saved === "1");
+    }
+    const pending = window.localStorage.getItem(getPendingKey(courseShort));
+    if (pending === "1" || pending === "0") {
+      setLocalInterested(pending === "1");
+      setHasPendingSync(true);
+    }
   }, [courseShort]);
 
-  const interested = interest?.interested ?? false;
+  React.useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    setIsOnline(navigator.onLine);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (interest === undefined || hasPendingSync) return;
+    const serverInterested = interest?.interested ?? false;
+    setLocalInterested(serverInterested);
+    try {
+      window.localStorage.setItem(
+        getValueKey(courseShort),
+        serverInterested ? "1" : "0",
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [courseShort, interest, hasPendingSync]);
+
+  React.useEffect(() => {
+    if (!isOnline || !anonymousId || !hasPendingSync) return;
+    const pending = window.localStorage.getItem(getPendingKey(courseShort));
+    if (pending !== "1" && pending !== "0") {
+      setHasPendingSync(false);
+      return;
+    }
+
+    let cancelled = false;
+    void setInterest({
+      courseShort,
+      anonymousId,
+      interested: pending === "1",
+    })
+      .then(() => {
+        if (cancelled) return;
+        window.localStorage.removeItem(getPendingKey(courseShort));
+        setHasPendingSync(false);
+      })
+      .catch(() => {
+        // Retry on next online event
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline, anonymousId, hasPendingSync, courseShort, setInterest]);
+
+  const interested = localInterested ?? interest?.interested ?? false;
 
   async function toggleInterest() {
     if (!anonymousId || isSaving) return;
-    setIsSaving(true);
+    const nextInterested = !interested;
+    setLocalInterested(nextInterested);
     setError(null);
+    try {
+      window.localStorage.setItem(
+        getValueKey(courseShort),
+        nextInterested ? "1" : "0",
+      );
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      try {
+        window.localStorage.setItem(
+          getPendingKey(courseShort),
+          nextInterested ? "1" : "0",
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      setHasPendingSync(true);
+      return;
+    }
+
+    setIsSaving(true);
     try {
       await setInterest({
         courseShort,
         anonymousId,
-        interested: !interested,
+        interested: nextInterested,
       });
+      window.localStorage.removeItem(getPendingKey(courseShort));
+      setHasPendingSync(false);
     } catch (cause) {
-      console.error("Failed to update course interest", cause);
-      setError("That didn’t work. Please try again.");
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        try {
+          window.localStorage.setItem(
+            getPendingKey(courseShort),
+            nextInterested ? "1" : "0",
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        setHasPendingSync(true);
+      } else {
+        console.error("Failed to update course interest", cause);
+        setLocalInterested(!nextInterested);
+        setError("That didn’t work. Please try again.");
+      }
     } finally {
       setIsSaving(false);
     }
   }
+
+  const isDisabled =
+    !anonymousId ||
+    isSaving ||
+    (isOnline && interest === undefined && localInterested === null);
 
   return (
     <section className="relative mx-auto mt-10 mb-6 max-w-[720px] overflow-hidden rounded-[22px] border-2 border-[#8fd55c] bg-[linear-gradient(145deg,#f4ffe9_0%,#ffffff_58%,#efffe8_100%)] px-5 py-6 text-center shadow-[0_5px_0_#8fd55c] dark:border-[#4f8d35] dark:bg-[linear-gradient(145deg,#20331d_0%,#18231a_58%,#1d2d1b_100%)] dark:shadow-[0_5px_0_#315d24] sm:px-8 sm:py-8">
@@ -77,10 +198,12 @@ export default function CourseInterestCard({
       </p>
       <button
         type="button"
-        disabled={!anonymousId || interest === undefined || isSaving}
+        disabled={isDisabled}
         aria-pressed={interested}
         onClick={toggleInterest}
-        className={`mt-5 inline-flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 px-6 py-3 font-bold transition-[transform,background-color,border-color,box-shadow] active:translate-y-[2px] disabled:cursor-wait disabled:opacity-60 ${
+        className={`mt-5 inline-flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 px-6 py-3 font-bold transition-[transform,background-color,border-color,box-shadow] active:translate-y-[2px] disabled:opacity-60 ${
+          isSaving ? "disabled:cursor-wait" : "disabled:cursor-not-allowed"
+        } ${
           interested
             ? "border-[#77b255] bg-white text-[#3f7d1d] shadow-[0_4px_0_#77b255] dark:bg-[#263625] dark:text-[#a6e582]"
             : "border-[#58a700] bg-[#58cc02] text-white shadow-[0_4px_0_#58a700] hover:bg-[#61d909]"
@@ -96,7 +219,11 @@ export default function CourseInterestCard({
             ? "I’m interested"
             : "I’d love more stories"}
       </button>
-      {interested ? (
+      {hasPendingSync ? (
+        <p className="mt-4 text-[calc(13/16*1rem)] text-[var(--text-color-dim)]">
+          Saved offline — will sync automatically when you’re back online.
+        </p>
+      ) : interested ? (
         <p className="mt-4 text-[calc(13/16*1rem)] text-[var(--text-color-dim)]">
           We’ll share this interest with the contributor team.
         </p>

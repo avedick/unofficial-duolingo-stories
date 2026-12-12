@@ -108,7 +108,7 @@ function shouldServeOfflineFallback(accept: string): boolean {
 type PageType = "story" | "course" | "downloads" | "home" | "default";
 
 function detectPageType(pathname: string): PageType {
-  if (/^\/story\/\d+$/.test(pathname)) return "story";
+  if (/^\/story\/\d+(?:\/auto_play)?$/.test(pathname)) return "story";
   if (/^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)) return "course";
   if (pathname === "/downloads" || pathname.startsWith("/downloads/")) return "downloads";
   if (pathname === "/" || pathname === "") return "home";
@@ -485,6 +485,10 @@ describe("Offline page type detection", () => {
 
   it("detects /story/123 as story", () => {
     assert.equal(detectPageType("/story/123"), "story");
+  });
+
+  it("detects /story/123/auto_play as story", () => {
+    assert.equal(detectPageType("/story/123/auto_play"), "story");
   });
 
   it("detects /es-en as course", () => {

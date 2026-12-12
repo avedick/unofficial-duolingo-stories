@@ -1,6 +1,8 @@
 "use client";
 import React from "react";
+import Link from "next/link";
 import StoryTextLine from "../StoryTextLine";
+import { getStoryCacheDB } from "@/lib/offline/db";
 import StoryHeader from "../StoryHeader";
 import StoryHeaderProgress from "../StoryHeaderProgress";
 import Legal from "../layout/legal";
@@ -187,6 +189,22 @@ async function fetchJsonWithRetry<T>(url: string): Promise<T> {
 }
 
 async function fetchArrayBufferWithRetry(url: string): Promise<ArrayBuffer> {
+  try {
+    const db = getStoryCacheDB();
+    const candidates = [url];
+    if (url.startsWith(BLOB_PUBLIC_BASE)) {
+      candidates.push(url.slice(BLOB_PUBLIC_BASE.length));
+    }
+    for (const key of candidates) {
+      const cached = await db.getCachedAudio(key);
+      if (cached && cached.byteLength > 0) {
+        return cached.slice(0);
+      }
+    }
+  } catch {
+    // IndexedDB unavailable — fall back to network
+  }
+
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt <= FETCH_RETRIES; attempt++) {
@@ -670,6 +688,17 @@ export default function StoryAutoPlay({ story }: StoryAutoPlayProps) {
           {showLargeMergeWarning && mergeState === "idle" && (
             <div className="col-span-full text-[12px] text-[var(--text-color-dim)]">
               Large story: first play may take longer while audio is merged.
+            </div>
+          )}
+          {timelineSegments.length === 0 && (
+            <div className="col-span-full text-[13px] text-[var(--text-color-dim)]">
+              This story has no audio tracks yet, so autoplay is unavailable.{" "}
+              <Link
+                href={`/story/${story.id}`}
+                className="font-semibold text-[var(--link-color)] underline underline-offset-2"
+              >
+                Open in reading mode
+              </Link>
             </div>
           )}
           {mergeState === "error" && (

@@ -9,7 +9,7 @@
  *                          fall back to offline page (with IndexedDB reader) on miss/offline.
  */
 
-const CACHE_VERSION = "v4";
+const CACHE_VERSION = "v5";
 const CACHE_NAMES = {
   startUrl: `start-url-${CACHE_VERSION}`,
   nextStatic: `next-static-${CACHE_VERSION}`,
@@ -415,7 +415,7 @@ function generateOfflinePage(fallbackUrl) {
   );
   const pathname = url.pathname;
   const isCoursePage = /^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname);
-  const isStoryPage = /^\/story\/\d+$/.test(pathname);
+  const isStoryPage = /^\/story\/\d+(?:\/auto_play)?$/.test(pathname);
   const isDownloadsPage =
     pathname === "/downloads" || pathname.startsWith("/downloads/");
   const isHomePage = pathname === "/" || pathname === "";
@@ -427,9 +427,8 @@ function generateOfflinePage(fallbackUrl) {
   else if (isHomePage) pageType = "home";
 
   const courseId = pathname.replace(/^\//, "").replace(/\/.*$/, "");
-  const storyId = pathname.startsWith("/story/")
-    ? pathname.replace("/story/", "")
-    : "0";
+  const storyMatch = pathname.match(/^\/story\/(\d+)/);
+  const storyId = storyMatch ? storyMatch[1] : "0";
 
   return OFFLINE_SHELL.replaceAll("__PAGE_TYPE__", pageType)
     .replaceAll("__COURSE_ID__", courseId)
