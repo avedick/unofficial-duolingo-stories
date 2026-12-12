@@ -860,9 +860,14 @@ export class StoryCacheDB {
     }
     const stream = new CompressionStream("gzip");
     const writer = stream.writable.getWriter();
-    await writer.write(new TextEncoder().encode(data) as BufferSource);
-    await writer.close();
-    return await new Response(stream.readable).arrayBuffer();
+    const [output] = await Promise.all([
+      new Response(stream.readable).arrayBuffer(),
+      (async () => {
+        await writer.write(new TextEncoder().encode(data) as BufferSource);
+        await writer.close();
+      })(),
+    ]);
+    return output;
   }
 
   /**
@@ -879,9 +884,14 @@ export class StoryCacheDB {
     }
     const stream = new DecompressionStream("gzip");
     const writer = stream.writable.getWriter();
-    await writer.write(data as BufferSource);
-    await writer.close();
-    return await new Response(stream.readable).text();
+    const [output] = await Promise.all([
+      new Response(stream.readable).text(),
+      (async () => {
+        await writer.write(data as BufferSource);
+        await writer.close();
+      })(),
+    ]);
+    return output;
   }
 }
 
