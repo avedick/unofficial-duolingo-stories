@@ -120,9 +120,26 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     };
   }, []);
 
+  const normalizedStory = React.useMemo(() => {
+    const fallbackIllustration = story.illustrations?.active;
+    if (!fallbackIllustration) return story;
+    const needsHeaderFix = story.elements.some(
+      (el) => el.type === "HEADER" && !el.illustrationUrl,
+    );
+    if (!needsHeaderFix) return story;
+    return {
+      ...story,
+      elements: story.elements.map((el) =>
+        el.type === "HEADER" && !el.illustrationUrl
+          ? { ...el, illustrationUrl: fallbackIllustration }
+          : el,
+      ),
+    };
+  }, [story]);
+
   const { data: cachedData, isFromCache } = useStoryCache(
-    story.id,
-    isOnline ? (story as unknown as CachedStoryData) : undefined,
+    normalizedStory.id,
+    isOnline ? (normalizedStory as unknown as CachedStoryData) : undefined,
     isOnline,
   );
 
@@ -317,7 +334,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     <>
       <StoryProgress
         key={`${story.id}:${initialFocusLine ?? "start"}:${mode}`}
-        story={story}
+        story={normalizedStory}
         crossLinks={crossLinks}
         editHrefBase={editHrefBase}
         initialFocusLine={initialFocusLine}

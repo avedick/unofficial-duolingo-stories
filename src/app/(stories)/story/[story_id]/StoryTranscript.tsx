@@ -84,11 +84,13 @@ export default function StoryTranscript({
       >
         {header ? (
           <div className="mb-8 text-center">
-            <img
-              alt={header.learningLanguageTitleContent.text}
-              className="mx-auto block h-[175px] w-[175px]"
-              src={header.illustrationUrl}
-            />
+            {header.illustrationUrl || story.illustrations?.active ? (
+              <img
+                alt={header.learningLanguageTitleContent.text}
+                className="mx-auto block h-[175px] w-[175px]"
+                src={header.illustrationUrl || story.illustrations?.active}
+              />
+            ) : null}
             <h1
               id="story-transcript-heading"
               className="mt-[18px] mb-0 text-[25px] leading-[34px] font-bold"

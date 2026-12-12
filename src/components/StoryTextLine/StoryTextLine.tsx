@@ -139,15 +139,17 @@ function StoryTextLine({
         onClick={onClick}
         data-lineno={element?.editor?.block_start_no}
       >
-        <img
-          className={cn(
-            "mr-[18px] flex h-[50px] w-[50px] flex-[0_0_50px]",
-            compact && "mr-3 h-10 w-10 flex-[0_0_40px]",
-            isRtl && "mr-0 ml-3 scale-x-[-1]",
-          )}
-          src={element.line.avatarUrl}
-          alt="head"
-        />
+        {element.line.avatarUrl ? (
+          <img
+            className={cn(
+              "mr-[18px] flex h-[50px] w-[50px] flex-[0_0_50px]",
+              compact && "mr-3 h-10 w-10 flex-[0_0_40px]",
+              isRtl && "mr-0 ml-3 scale-x-[-1]",
+            )}
+            src={element.line.avatarUrl}
+            alt="head"
+          />
+        ) : null}
         <span className={bubbleClassName}>
           {url && (
             <audio ref={ref}>

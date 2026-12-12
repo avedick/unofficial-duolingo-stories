@@ -80,16 +80,18 @@ function StoryHeader({
       onClick={onClick}
       data-lineno={element?.editor?.block_start_no}
     >
-      <div>
-        <img
-          alt="title image"
-          className={cn(
-            "mx-auto block h-[175px] w-[175px]",
-            compact && "h-24 w-24",
-          )}
-          src={element.illustrationUrl}
-        />
-      </div>
+      {element.illustrationUrl ? (
+        <div>
+          <img
+            alt="title image"
+            className={cn(
+              "mx-auto block h-[175px] w-[175px]",
+              compact && "h-24 w-24",
+            )}
+            src={element.illustrationUrl}
+          />
+        </div>
+      ) : null}
       <h1
         className={cn(
           "m-0 text-[25px] leading-[34px] font-bold",

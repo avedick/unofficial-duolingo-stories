@@ -34,6 +34,16 @@ function getRouteStrategy(
     return { cacheName: "next-static", strategy: "cacheFirst" };
   }
 
+  const isSameOrigin = host === "duostories.org" || host.startsWith("localhost");
+  if (
+    isSameOrigin &&
+    (pathname === "/_next/image" ||
+      (!pathname.startsWith("/api/") &&
+        /\.(?:svg|png|jpe?g|webp|gif|ico|avif)$/i.test(pathname)))
+  ) {
+    return { cacheName: "images", strategy: "cacheFirst" };
+  }
+
   if (pathname.startsWith("/story/")) {
     if (mode === "navigate") {
       return { cacheName: "story-pages", strategy: "navigateCacheFirst" };
@@ -64,7 +74,10 @@ function getRouteStrategy(
     return { cacheName: "audio", strategy: "staleWhileRevalidate" };
   }
 
-  if (host === "stories-cdn.duolingo.com") {
+  if (
+    host === "stories-cdn.duolingo.com" ||
+    host === "d35aaqx5ub95lt.cloudfront.net"
+  ) {
     return { cacheName: "illustrations", strategy: "staleWhileRevalidate" };
   }
 
@@ -274,6 +287,33 @@ describe("Service Worker routing", () => {
         strategy: "staleWhileRevalidate",
       });
     }
+  });
+
+  it("routes same-origin static images and /_next/image to cacheFirst:images", () => {
+    const urls = [
+      "https://duostories.org/Duostories.svg",
+      "https://duostories.org/badges/app-store-badge.svg",
+      "https://duostories.org/badges/google-play-badge.png",
+      "https://duostories.org/_next/image?url=%2FDuostories.svg&w=256&q=75",
+    ];
+    for (const url of urls) {
+      const result = getRouteStrategy(url, "no-cors");
+      assert.deepEqual(result, {
+        cacheName: "images",
+        strategy: "cacheFirst",
+      });
+    }
+  });
+
+  it("routes cloudfront audio icon to staleWhileRevalidate:illustrations", () => {
+    const result = getRouteStrategy(
+      "https://d35aaqx5ub95lt.cloudfront.net/images/d636e9502812dfbb94a84e9dfa4e642d.svg",
+      "no-cors",
+    );
+    assert.deepEqual(result, {
+      cacheName: "illustrations",
+      strategy: "staleWhileRevalidate",
+    });
   });
 
   it("routes stories-cdn.duolingo.com to staleWhileRevalidate:illustrations", () => {

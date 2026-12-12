@@ -9,10 +9,11 @@
  *                          fall back to offline page (with IndexedDB reader) on miss/offline.
  */
 
-const CACHE_VERSION = "v2";
+const CACHE_VERSION = "v3";
 const CACHE_NAMES = {
   startUrl: `start-url-${CACHE_VERSION}`,
   nextStatic: `next-static-${CACHE_VERSION}`,
+  images: `images-${CACHE_VERSION}`,
   storyPages: `story-pages-${CACHE_VERSION}`,
   coursePages: `course-pages-${CACHE_VERSION}`,
   navigatePages: `navigation-pages-${CACHE_VERSION}`,
@@ -21,8 +22,27 @@ const CACHE_NAMES = {
   auth: `auth-${CACHE_VERSION}`,
 };
 
-self.addEventListener("install", () => {
-  self.skipWaiting();
+const STATIC_IMAGE_RE = /\.(?:svg|png|jpe?g|webp|gif|ico|avif)$/i;
+const PRECACHE_IMAGES = [
+  "/Duostories.svg",
+  "/badges/app-store-badge.svg",
+  "/badges/google-play-badge.png",
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const cache = await caches.open(CACHE_NAMES.images);
+        await Promise.allSettled(
+          PRECACHE_IMAGES.map((asset) => cache.add(asset)),
+        );
+      } catch {
+        // Ignore precache failures while offline
+      }
+      await self.skipWaiting();
+    })(),
+  );
 });
 
 self.addEventListener("activate", (event) => {
@@ -142,6 +162,15 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  if (
+    url.origin === self.location.origin &&
+    (pathname === "/_next/image" ||
+      (!pathname.startsWith("/api/") && STATIC_IMAGE_RE.test(pathname)))
+  ) {
+    event.respondWith(cacheFirst(event, request, CACHE_NAMES.images));
+    return;
+  }
+
   if (pathname.startsWith("/story/")) {
     if (request.mode === "navigate") {
       event.respondWith(
@@ -187,7 +216,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (host === "stories-cdn.duolingo.com") {
+  if (
+    host === "stories-cdn.duolingo.com" ||
+    host === "d35aaqx5ub95lt.cloudfront.net"
+  ) {
     event.respondWith(
       staleWhileRevalidate(event, request, CACHE_NAMES.illustrations),
     );
@@ -203,8 +235,12 @@ async function fromCache(requestOrUrl, cacheName) {
   }
 }
 
+function isCacheableResponse(response) {
+  return Boolean(response && (response.ok || response.type === "opaque"));
+}
+
 function storeInCache(event, cacheKey, response, cacheName) {
-  if (!response || !response.ok) {
+  if (!isCacheableResponse(response)) {
     return;
   }
   let cloned;
@@ -234,7 +270,7 @@ async function cacheFirst(event, request, cacheName) {
 
   try {
     const response = await fetch(request);
-    if (response.ok) {
+    if (isCacheableResponse(response)) {
       storeInCache(event, request, response, cacheName);
     }
     return response;
@@ -291,7 +327,7 @@ async function staleWhileRevalidate(event, request, cacheName) {
     event.waitUntil(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          if (isCacheableResponse(response)) {
             storeInCache(event, request, response, cacheName);
           }
         })
@@ -302,7 +338,7 @@ async function staleWhileRevalidate(event, request, cacheName) {
 
   try {
     const response = await fetch(request);
-    if (response.ok) {
+    if (isCacheableResponse(response)) {
       storeInCache(event, request, response, cacheName);
     }
     return response;

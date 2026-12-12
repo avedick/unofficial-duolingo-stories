@@ -23,17 +23,22 @@ function StoryTitlePage({
   if (header.type != "HEADER")
     throw new Error("story needs to start with header");
 
+  const illustrationUrl =
+    header.illustrationUrl || story.illustrations?.active || "";
+
   return (
     <div className="pointer-events-none fixed inset-0 w-full overflow-y-auto">
       <div className="flex min-h-screen flex-col items-center justify-center px-4 py-[72px]">
-        <div className="w-full text-center">
-          <img
-            width="180"
-            className="mx-auto block"
-            src={header.illustrationUrl}
-            alt={"title image"}
-          />
-        </div>
+        {illustrationUrl ? (
+          <div className="w-full text-center">
+            <img
+              width="180"
+              className="mx-auto block"
+              src={illustrationUrl}
+              alt={"title image"}
+            />
+          </div>
+        ) : null}
         <div className="mt-[18px] mb-9 w-full text-center text-[25px] font-bold text-[var(--text-color)]">
           {header.learningLanguageTitleContent.text}
         </div>
