@@ -256,7 +256,8 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   }, [recordStoryDone, recordSyncCheckpoint, registerDevice, sessionUser?.id]);
 
   async function completeStoryOnce() {
-    if (!completionAuthReady) return false;
+    const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
+    if (!completionAuthReady && !isOffline) return false;
     if (completionInFlight.current) return false;
     completionInFlight.current = true;
     let succeeded = false;
