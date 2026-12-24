@@ -2,53 +2,53 @@
 
 ## Purpose
 
-Provides Convex-backed device registration, sync checkpoint recording, and delta-invalidation queries so the server can efficiently determine which cached content is stale after an offline period.
+Provides Convex-backed device registration, sync checkpoint recording, and delta-invalidation queries so the server and client keep cached offline story content and completion progress consistent across reconnects and multiple devices.
 
 ## Requirements
 
 ### Requirement: Device registration
-The system SHALL allow a browser or mobile client to register itself as a known device for offline sync purposes. A registered device stores its identity, user association, and last-sync timestamp on the server.
+The system SHALL allow a browser or mobile client to register itself as a known device for offline sync purposes. A registered device stores its identity, optional authenticated user association, user agent, storage schema version, and last-sync timestamp on the server.
 
-#### Scenario: Device registers on first download
-- **WHEN** a client initiates its first story download (calls `DownloadButton` or `DownloadCourseButton`)
-- **THEN** the system SHALL call `registerDevice` mutation with `{ deviceId, userAgent, lastSyncAt: Date.now() }` and the server SHALL upsert a row in `user_devices`
+#### Scenario: Device registers when online
+- **WHEN** an online client mounts `OfflineIndicator` (or falls back from `recordSyncCheckpoint` after a queue flush)
+- **THEN** the system SHALL call `registerDevice` mutation with `{ deviceId, userId, userAgent, storageVersion }` and the server SHALL upsert a row in `user_devices` with `lastSyncAt = Date.now()`
 
 #### Scenario: Device re-registration updates timestamp
 - **WHEN** an already-registered device calls `registerDevice`
-- **THEN** the server SHALL update `lastSyncAt` to the current time and reset any stale-device flags
+- **THEN** the server SHALL update `userId`, `userAgent`, `storageVersion`, and `lastSyncAt` to the current time
 
 ### Requirement: Sync checkpoint recording
-The system SHALL record a checkpoint every time an offline client successfully flushes its pending queue, so the next delta query can start from the correct point.
+The system SHALL record a checkpoint every time an offline client successfully flushes its pending queue, so subsequent delta checks track the latest sync point.
 
 #### Scenario: Checkpoint recorded after queue flush
-- **WHEN** `flushPendingQueue` completes with at least one successful operation
-- **THEN** the system SHALL call `recordSyncCheckpoint` mutation with `{ deviceId, lastSyncAt: Date.now() }`
+- **WHEN** `flushPendingQueue` completes with at least one flushed operation
+- **THEN** the client SHALL call `recordSyncCheckpoint` mutation with `{ deviceId }` (falling back to `registerDevice` if the device row does not yet exist)
 
 ### Requirement: Delta sync query
-The system SHALL expose a query `getDeltaSince(lastSyncAt)` that returns all story content rows modified after the given timestamp, enabling the client to update its cache with minimal data transfer.
+The system SHALL expose a bounded query `getDeltaSince({ since, storyIds?, limit? })` that returns modified, deleted, or unpublished stories after `since`, enabling the client to refresh or evict stale entries in IndexedDB without unbounded table scans.
 
 #### Scenario: Delta returns stories modified after timestamp
-- **WHEN** `getDeltaSince` is called with a `lastSyncAt` timestamp
-- **THEN** the server SHALL return all `story_public_content` rows where `lastUpdated > lastSyncAt`, including the story's `legacyId`, `lastModified`, and a boolean `isDeleted` flag for stories that were deleted
+- **WHEN** `getDeltaSince` is called with `since` (and optionally the client's cached `storyIds`)
+- **THEN** the server SHALL return `{ storyId, lastModified, isDeleted }` entries for stories whose metadata (`change_date`, `date`, `date_published`, `_creationTime`) or `story_public_content.lastUpdated` exceeds `since`
 
 #### Scenario: Delta returns empty when nothing changed
-- **WHEN** `getDeltaSince` is called with a `lastSyncAt` timestamp and no story content has been modified since then
+- **WHEN** `getDeltaSince` is called with a `since` timestamp and no matching story or public content has been modified since then
 - **THEN** the query SHALL return an empty array
 
-#### Scenario: Delta respects story visibility
-- **WHEN** `getDeltaSince` matches a story that is no longer public
-- **THEN** the story SHALL be returned with `isDeleted: true` so the client can remove it from cache
+#### Scenario: Delta respects story deletion and visibility
+- **WHEN** `getDeltaSince` checks a story that was deleted (`deleted: true`), unpublished (`public: false`), or no longer exists in `stories`
+- **THEN** the story SHALL be returned with `isDeleted: true` so the client removes it from IndexedDB
 
 ### Requirement: user_devices table structure
-The `user_devices` table SHALL exist in the Convex schema with the following fields: `deviceId` (string, primary key), `userId` (nullable, links to auth user), `userAgent` (string), `lastSyncAt` (number, epoch ms), `createdAt` (number), `storageVersion` (number, for future cache format migrations).
+The `user_devices` table SHALL exist in the Convex schema with fields: `deviceId` (string, indexed via `by_device_id`), `userId` (optional string, indexed via `by_user_id`), `userAgent` (string), `lastSyncAt` (number, epoch ms), `createdAt` (number, epoch ms), and `storageVersion` (number).
 
 #### Scenario: Table schema validated
 - **WHEN** `defineSchema` runs with the `user_devices` table
-- **THEN** the schema SHALL validate that all required fields are present with correct types
+- **THEN** the schema SHALL validate all required fields and indexes (`by_device_id`, `by_user_id`)
 
-### Requirement: Conflict resolution is last-write-wins
-When multiple devices sync the same story completion, the server SHALL accept the last write based on `operationKey` (existing mechanism) and reject no duplicate entries.
+### Requirement: Conflict resolution and idempotent completion sync
+When one or multiple devices sync offline story completions, the client queue SHALL deduplicate repeated completions per `storyId` (last-write-wins), and the server SHALL clamp future client timestamps (`Math.min(time, Date.now())`), deduplicate identical `(legacyUserId, storyId, time)` completions, and advance `story_done_state.lastDoneAt` monotonically via `Math.max`.
 
-#### Scenario: Duplicate completion rejected idempotently
-- **WHEN** `recordStoryDone` receives a completion that already exists (same `operationKey`)
-- **THEN** the mutation SHALL return `{ inserted: false }` and not create a duplicate row in `story_done`
+#### Scenario: Duplicate completion handled idempotently
+- **WHEN** `recordStoryDone` receives an already-recorded completion for the same user, story, and timestamp
+- **THEN** the mutation SHALL return `{ inserted: false }` without creating a duplicate row in `story_done`

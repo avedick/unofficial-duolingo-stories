@@ -3,7 +3,7 @@
 ## Platform & Runtime
 
 - **Операционная система**: Windows (разработка ведётся на Windows)
-- **Node.js**: `>=22.13` (текущая — 24.15.0)
+- **Node.js**: `>=22.13` (проверено на 24.15.0 и 26.15.0; в Node 25/26 удалён встроенный `corepack` — см. раздел про Windows PATH ниже)
 - **pnpm**: `11.22.0` (указан в `package.json` как `packageManager`)
 - **Менеджер пакетов**: pnpm (не npm, не yarn)
 - **Репозиторий**: монорепозиторий; корневой `pnpm-workspace.yaml` включает только `"."`.
@@ -90,7 +90,7 @@ pnpm --dir app-mobile lint
 ## Проверка типов
 
 ```bash
-# Веб-проект (tsconfig.json исключает app-mobile)
+# Веб-проект (tsconfig.json исключает app-mobile и e2e)
 pnpm typecheck
 
 # Мобильное приложение (отдельный tsconfig)
@@ -106,10 +106,10 @@ pnpm --dir app-mobile typecheck
 
 | Категория | Команда | Инструмент | Покрытие |
 |-----------|---------|------------|----------|
-| Convex-функции | `pnpm test:convex` | Vitest + `convex-test` + edge-runtime | `convex/**/*.test.ts` (22 файла) |
-| Web-компоненты | `pnpm test` | Node.js `tsx --test` | `src/**/*.test.ts`, `scripts/**/*.test.ts` (~40 файлов) |
-| E2E (Playwright) | `pnpm test:e2e` | Playwright | `e2e/**/*.spec.ts` (1 файл) |
-| Мобильное приложение | `pnpm test:mobile` | Vitest (node) | `app-mobile/**/*.test.ts` (5 файлов) |
+| Convex-функции | `pnpm test:convex` | Vitest + `convex-test` + edge-runtime | `convex/**/*.test.ts` (22 файла: 21 исходный + 1 офлайн) |
+| Web-компоненты и офлайн-слой | `pnpm test` | Node.js `tsx --test` | `src/**/*.test.{ts,tsx}`, `scripts/**/*.test.ts` (57 файлов: 50 исходных + 7 офлайн) |
+| E2E (Playwright) | `pnpm test:e2e` | Playwright (Chromium) | `e2e/offline.spec.ts` (14 браузерных офлайн-сценариев) |
+| Мобильное приложение | `pnpm test:mobile` | Vitest (node) | `app-mobile/**/*.test.ts` (5 файлов; требует `pnpm --dir app-mobile install`) |
 
 ```bash
 # Запустить Convex-тесты
@@ -138,29 +138,30 @@ pnpm test && pnpm test:convex && pnpm test:e2e && pnpm test:mobile
 /
 ├── src/                    # Next.js веб-приложение
 │   ├── app/
-│   │   ├── (stories)/      # Публичные маршруты (landing, courses, story reader)
-│   │   │   ├── (main)/     # Главная страница, страницы курсов, профиль
-│   │   │   └── story/      # Story reader (SSR + ISR)
+│   │   ├── (stories)/      # Публичные маршруты (landing, courses, story reader, downloads)
+│   │   │   ├── (main)/     # Главная страница, страницы курсов, /downloads, профиль
+│   │   │   └── story/      # Story reader (SSR + ISR + офлайн-кэш)
 │   │   ├── editor/         # Редактор историй (контрибьюторы)
 │   │   ├── admin/          # Админ-панель
 │   │   ├── auth/           # Страницы аутентификации
 │   │   ├── audio/          # API-роуты для TTS (генерация аудио)
-│   │   ├── api/            # API-роуты (auth, revalidate, OG images)
+│   │   ├── api/            # API-роуты (auth, revalidate, story/[storyId], OG images)
 │   │   └── docs/           # Документация (MDX)
-│   ├── components/         # UI-компоненты (StoryTextLine, challenge types, провайдеры)
+│   ├── components/         # UI-компоненты (StoryTextLine, DownloadButton, ServiceWorkerRegistration)
 │   ├── lib/                # Утилиты (editor, audio, lint, hooks)
+│   │   └── offline/        # Офлайн-подсистема: IndexedDB (db.ts, gzip), audioCache, pendingQueue, OfflineIndicator
 │   ├── styles/             # Глобальные CSS
 │   └── hooks/              # React-хуки
 ├── convex/                 # Convex backend
 │   ├── _generated/         # Сгенерированные Convex-типы и API
 │   ├── lib/                # Вспомогательные Convex-функции
 │   ├── betterAuth/         # Компонент аутентификации Better Auth
-│   ├── schema.ts           # Схема БД (18 таблиц)
+│   ├── schema.ts           # Схема БД (включая user_devices для офлайн-синхронизации)
 │   ├── storyRead.ts        # Чтение историй
 │   ├── storyDone.ts        # Запись прогресса
 │   ├── storyWrite.ts       # Запись/редактирование историй
 │   ├── storyPublicContent.ts # Публичный контент историй
-│   ├── offlineSync.ts      # Регистрация устройств, синхронизация дельт (офлайн)
+│   ├── offlineSync.ts      # Регистрация устройств, чекпоинты, индексированные дельты (офлайн)
 │   ├── http.ts             # HTTP-эндпоинты
 │   └── *.ts                # Прочие query/mutation/action
 ├── app-mobile/             # Expo (React Native) мобильное приложение
@@ -174,9 +175,11 @@ pnpm test && pnpm test:convex && pnpm test:e2e && pnpm test:mobile
 │   │   ├── network.ts      # Детектор сети
 │   │   └── auth-client.ts  # Better Auth клиент
 │   └── app.json            # Конфигурация Expo
-├── public/                 # Статические файлы (PWA manifest, service worker)
-│   ├── sw.js               # Workbox service worker
+├── public/                 # Статические файлы (PWA manifest, service worker, звуки)
+│   ├── sw.js               # Нативный Service Worker v6 (без Workbox runtime; OFFLINE_SHELL + кэш-стратегии)
 │   └── darklight.js        # Клиентский скрипт темы
+├── e2e/                    # Браузерные E2E-тесты Playwright (offline.spec.ts, sw-test-helper.ts)
+├── openspec/               # Spec-Driven Development: актуальные спеки (openspec/specs/*) и архив изменений
 ├── scripts/                # Скрипты (аудио, backfill, утилиты)
 ├── docs/                   # Документация (mobile-app-design.md)
 ├── plans/                  # Implementation plans (пронумерованные планы)
@@ -347,17 +350,81 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 
 <!-- END:nextjs-agent-upgrade -->
 
-## Особенности запуска тестов и проверок на Windows (PowerShell)
+## Особенности ОС Windows, сборки, сети и запуска тестов («грабли» проекта)
 
-- **Unit- и интеграционные тесты (`pnpm test`):** скрипт в `package.json` использует одинарные кавычки (`'src/**/*.test.ts'`), которые `cmd.exe` на Windows не разворачивает (находится 0 тестов). В PowerShell передавайте список файлов явно:
+- **Конфликт `pnpm` в `PATH` на Node.js 25/26 (удалён `corepack`):** если в директории с `node.exe` (например, `D:\Games\pnpm.ps1`) остался старый шим Corepack, вызов `pnpm` падает с `Cannot find module '.../corepack/dist/pnpm.js'`. Перед работой в PowerShell ставьте глобальный npm-каталог с реальным `pnpm 11.22.0` в начало `PATH`:
   ```powershell
-  $files = Get-ChildItem src, scripts -Recurse -Include *.test.ts,*.test.tsx | Select-Object -ExpandProperty FullName
-  pnpm exec tsx --test @files
+  $env:PATH = "$env:APPDATA\npm;$env:PATH"
   ```
-- **Тесты Convex (`pnpm test:convex`):** при параллельном старте 22 изолированных воркеров Vitest на Windows отдельные тесты (`adminUserPassword.test.ts`, `storyApproval.test.ts`) могут падать по стандартному таймауту 5000 мс. Запускайте с увеличенным таймаутом:
+- **Зависание `pnpm build` (`UseCacheTimeoutError` на 50 с) и сбросы соединений к `*.convex.cloud` / `*.convex.site` из-за ТСПУ / DPI на keep-alive:** облако Convex работает за Cloudflare, где на российских сетях ТСПУ блокирует или обрывает (`ECONNRESET`) TCP/HTTP2-соединение после передачи ~16 КБ в рамках одного keep-alive сокета. Глобальный пул `undici` в воркерах `next build` и `next dev` переиспользует этот сокет, из-за чего повторные запросы (`get_story_cross_links_cached` к `*.convex.cloud` или `/api/auth/get-session` к `*.convex.site`) зависают без `RST` или получают `ECONNRESET`. Надёжный обход без правок исходников — отключить keep-alive (`agent: false`, `Connection: close`) с одиночным повтором при `ECONNRESET` через `NODE_OPTIONS`:
   ```powershell
-  pnpm exec vitest run --config vitest.config.mts --testTimeout=15000
+  $preload = Join-Path $env:TEMP "convex-no-keepalive.mjs"
+  @'
+  import https from "node:https";
+  const orig = globalThis.fetch;
+  if (typeof orig === "function") {
+    const requestOnce = (u, init = {}) => new Promise((resolve, reject) => {
+      const headers = Object.fromEntries(new Headers(init.headers || {}).entries());
+      headers.connection = "close";
+      const req = https.request(new URL(u), { method: init.method || "GET", headers, agent: false, timeout: 12000 }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode || 200, headers: res.headers })));
+      });
+      req.on("timeout", () => req.destroy(new Error("Convex HTTPS timeout")));
+      req.on("error", reject);
+      if (init.body) req.write(init.body);
+      req.end();
+    });
+    globalThis.fetch = async function (input, init = {}) {
+      const u = typeof input === "string" ? input : input instanceof URL ? input.toString() : input?.url;
+      if (typeof u === "string" && (u.includes(".convex.cloud/") || u.includes(".convex.site/"))) {
+        try { return await requestOnce(u, init); }
+        catch (e) { if (e?.code === "ECONNRESET" || e?.code === "ETIMEDOUT") return await requestOnce(u, init); throw e; }
+      }
+      return orig.call(this, input, init);
+    };
+  }
+  '@ | Set-Content -Path $preload -Encoding UTF8
+  $uri = ([System.Uri]$preload).AbsoluteUri
+  $env:NODE_OPTIONS = "--import $uri"
+  pnpm build
   ```
+- **`ignoreBuildErrors: true`, `cacheComponents: true` и `reactDebugChannel: false` в `next.config.js`:**
+  - `pnpm build` пропускает проверку типов TypeScript (`Skipping validation of types`), поэтому `pnpm typecheck` (`tsc --noEmit`) обязателен перед каждым коммитом. `tsconfig.json` исключает `app-mobile` и `e2e`.
+  - `cacheComponents: true` сохраняет посещённые страницы смонтированными через React 19 `<Activity>`, поэтому статус сети (`navigator.onLine`) в шапке нужно отслеживать через `useSyncExternalStore` + обновлять состояние при смене `usePathname()` и `pageshow`, а созданные `blob:` URL обязательно освобождать через `URL.revokeObjectURL()` при unmount.
+  - `experimental.reactDebugChannel: false` обязателен для работы офлайн-навигации в режиме разработки (`pnpm dev`): по умолчанию Next.js 16.5 блокирует гидратацию React до закрытия debug-потока через `ws://localhost:3000/_next/hmr`, который недоступен при `navigator.onLine === false`.
+- **Обновление Service Worker (`public/sw.js`):**
+  - При изменении логики SW поднимать `CACHE_VERSION` (актуальная — `"v6"`), чтобы `activate` автоматически удалял старые кэши.
+  - В регулярных выражениях precache чанков `/_next/static/*` обязательно разрешать круглые скобки `(` и `)`, так как Next.js App Router включает имена route groups в пути чанков (например, `src_app_(stories)_(main)_downloads_page_tsx_*.js`).
+  - Не кэшировать навигационные ответы с `response.redirected === true` (защита `/auth/signin` от кэширования редиректа на `/`).
+- **Unit- и интеграционные тесты (`pnpm test`) на Windows:** скрипт в `package.json` использует одинарные кавычки (`'src/**/*.test.ts'`), которые `cmd.exe` не разворачивает (находится 0 тестов) и не включает `.test.tsx`. В PowerShell передавайте массив файлов явно:
+  ```powershell
+  # 1. Только исходные регрессионные тесты проекта (50 файлов, 262 теста)
+  $origWeb = Get-ChildItem src, scripts -Recurse -Include *.test.ts,*.test.tsx |
+    Where-Object { $_.FullName -notmatch '[\\/]src[\\/]lib[\\/]offline[\\/]' } |
+    Select-Object -ExpandProperty FullName
+  pnpm exec tsx --test @origWeb
+
+  # 2. Только новые офлайн unit/integration тесты (7 файлов, 125 тестов)
+  $offlineWeb = Get-ChildItem src/lib/offline -Recurse -Include *.test.ts |
+    Select-Object -ExpandProperty FullName
+  pnpm exec tsx --test @offlineWeb
+  ```
+- **Тесты Convex (`pnpm test:convex`) на Windows:** при параллельном старте 22 изолированных воркеров Vitest стандартного таймаута 5000 мс иногда не хватает. Запускайте с `--testTimeout=15000`:
+  ```powershell
+  # 1. Только исходные тесты Convex (21 файл, 135 тестов)
+  $origConvex = Get-ChildItem convex -Recurse -Include *.test.ts |
+    Where-Object { $_.Name -ne 'offlineSync.test.ts' } |
+    ForEach-Object { $_.FullName.Replace((Get-Location).Path + '\', '').Replace('\', '/') }
+  pnpm exec vitest run --config vitest.config.mts --testTimeout=15000 @origConvex
+
+  # 2. Только новые офлайн-тесты Convex (1 файл, 10 тестов)
+  pnpm exec vitest run --config vitest.config.mts --testTimeout=15000 convex/offlineSync.test.ts
+  ```
+- **Браузерные E2E-тесты (`pnpm test:e2e`) и мобильные тесты (`pnpm test:mobile`):**
+  - `pnpm test:e2e` запускает Playwright (Chromium, 14 сценариев в `e2e/offline.spec.ts`); при автозапуске сервера на российских сетях предварительно задать `$env:NODE_OPTIONS` из блока выше.
+  - `pnpm test:mobile` требует предварительной установки зависимостей в отдельном workspace (`pnpm --dir app-mobile install`), иначе отсутствует `expo/tsconfig.base`.
 - **Линтер (`pnpm lint`):** `format:check` на Windows может реагировать на переносы строк `CRLF` в нетронутых файлах. Для чистой проверки правил кода запускайте напрямую:
   ```powershell
   pnpm exec biome lint src convex

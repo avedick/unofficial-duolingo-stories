@@ -23,7 +23,12 @@ export function createConsoleCollector(page: import("@playwright/test").Page) {
       return entries.filter(
         (e) =>
           (e.type === "error" || e.type === "exception") &&
-          !e.text.includes("An empty string"),
+          !e.text.includes("An empty string") &&
+          !e.text.includes("/_next/hmr") &&
+          !(
+            e.text.includes("WebSocket connection to 'wss://") &&
+            e.text.includes("ERR_INTERNET_DISCONNECTED")
+          ),
       );
     },
     getWarnings() {

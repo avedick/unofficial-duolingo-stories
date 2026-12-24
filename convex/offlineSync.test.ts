@@ -13,8 +13,7 @@ describe("offlineSync: registerDevice", () => {
     const deviceId = await t.mutation(api.offlineSync.registerDevice, {
       deviceId: "device-1",
       userId: "user-abc",
-      userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
       storageVersion: 1,
     });
 
@@ -230,5 +229,44 @@ describe("offlineSync: getDeltaSince", () => {
     const deleted = deltas.find((d) => d.storyId === 201);
     expect(deleted).toBeTruthy();
     expect(deleted!.isDeleted).toBe(true);
+  });
+
+  test("marks unpublished (non-public) stories with isDeleted flag", async () => {
+    const t = convexTest(schema, modules);
+
+    const beforeInsert = Date.now();
+    await new Promise((r) => setTimeout(r, 10));
+    await seedTestStory(t, 202, {
+      public: false,
+      changeDate: beforeInsert + 1000,
+    });
+
+    const deltas = await t.query(api.offlineSync.getDeltaSince, {
+      since: beforeInsert,
+    });
+
+    const unpublished = deltas.find((d) => d.storyId === 202);
+    expect(unpublished).toBeTruthy();
+    expect(unpublished!.isDeleted).toBe(true);
+  });
+
+  test("supports bounded storyIds lookup and flags missing story IDs as deleted", async () => {
+    const t = convexTest(schema, modules);
+
+    const beforeInsert = Date.now();
+    await new Promise((r) => setTimeout(r, 10));
+    await seedTestStory(t, 301, { changeDate: beforeInsert + 1000 });
+
+    const deltas = await t.query(api.offlineSync.getDeltaSince, {
+      since: beforeInsert,
+      storyIds: [301, 999999],
+    });
+
+    const modified = deltas.find((d) => d.storyId === 301);
+    const missing = deltas.find((d) => d.storyId === 999999);
+    expect(modified).toBeTruthy();
+    expect(modified!.isDeleted).toBe(false);
+    expect(missing).toBeTruthy();
+    expect(missing!.isDeleted).toBe(true);
   });
 });

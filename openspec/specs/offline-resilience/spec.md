@@ -2,55 +2,42 @@
 
 ## Purpose
 
-Improves the robustness of offline downloads and storage through transparent gzip compression, configurable network timeouts, and incremental download resumption.
+Improves the robustness of offline downloads and storage through space-saving gzip compression without duplicate uncompressed payloads, full Vercel Blob audio resolution, configurable network timeouts, quota auto-pruning, and incremental download resumption.
 
 ## Requirements
 
 ### Requirement: Data compression for stored content
-The system SHALL compress story JSON and other cacheable text payloads using gzip before writing to IndexedDB, and decompress on read. The compression SHALL be transparent to all callers.
+The system SHALL compress story JSON payloads using gzip (`CompressionStream("gzip")`) before writing to IndexedDB without storing a duplicate uncompressed `data` copy on disk, and decompress transparently on read in both `StoryCacheDB` and Service Worker `OFFLINE_SHELL`.
 
-#### Scenario: Compressed data is smaller than uncompressed
-- **WHEN** a story JSON payload is saved via `StoryCacheDB.saveStory()`
-- **THEN** the compressed size in IndexedDB SHALL be measurably smaller than the uncompressed JSON and the decompressed data SHALL match the original byte-for-byte
-
-#### Scenario: Read path decompresses transparently
-- **WHEN** `StoryCacheDB.getStory()` retrieves a compressed entry
-- **THEN** the caller SHALL receive the fully decompressed `CachedStoryData` without any additional API surface
+#### Scenario: Compressed data omits duplicate JSON and reduces stored byte size
+- **WHEN** a story JSON payload is saved via `StoryCacheDB.saveStory()` in a runtime with `CompressionStream`
+- **THEN** only `compressedBytes` (`compressed: true`) SHALL be persisted on disk (`data` omitted in raw IndexedDB record), `size_bytes` SHALL be smaller than uncompressed JSON for typical stories, and `getStory()` / `listCachedStories()` SHALL return the hydrated `CachedStoryData`
 
 #### Scenario: Fallback when CompressionStream is unavailable
-- **WHEN** the runtime does not support `CompressionStream` (e.g., older browsers, Node.js < 21)
-- **THEN** the system SHALL store data uncompressed and log a single warning at first fallback
+- **WHEN** the runtime does not support `CompressionStream`
+- **THEN** the system SHALL store `data` uncompressed (`compressed: false`) and log a single warning on first fallback
 
 #### Scenario: Already-compressed audio is not re-compressed
-- **WHEN** caching audio blobs (MP3, already a compressed format)
-- **THEN** the system SHALL NOT apply gzip compression — only text payloads (story JSON) are compressed
+- **WHEN** caching MP3/WAV audio `ArrayBuffer`s
+- **THEN** the system SHALL store raw binary buffers in the `audio` object store without gzip re-compression
 
-### Requirement: Configurable download timeout
-The download manager SHALL support a configurable per-request timeout so that downloads do not hang indefinitely on slow or broken connections.
+### Requirement: Complete audio extraction and URL resolution
+The download manager SHALL extract audio URLs from top-level and nested story elements (`element.audio`, `line.content.audio`, `learningLanguageTitleContent.audio`, `question.audio`) and resolve relative Vercel Blob keys against `BLOB_PUBLIC_BASE`.
+
+#### Scenario: Relative Vercel Blob audio URLs are resolved and cached
+- **WHEN** `DownloadButton` or `DownloadCourseButton` downloads a story containing relative audio keys (e.g. `"audio/989/9a5413ae.mp3"`)
+- **THEN** it SHALL fetch from `https://ptoqrnbx8ghuucmt.public.blob.vercel-storage.com/...` and cache the `ArrayBuffer` in IndexedDB
+
+### Requirement: Configurable download timeout and visible error reporting
+The download manager SHALL enforce a configurable per-request timeout (default: 30 seconds), prune old entries when storage exceeds 80%, and render actionable error messages (`role="alert"`) on timeout, quota exhaustion, or network failure.
 
 #### Scenario: Timeout aborts slow download
-- **WHEN** an audio download takes longer than the configured timeout (default: 30 seconds)
-- **THEN** the download SHALL be aborted, the error SHALL be surfaced to the user as "Download timed out — check your connection", and the partially downloaded item SHALL NOT be saved to cache
+- **WHEN** a story or audio fetch exceeds `timeoutMs` (default 30000 ms)
+- **THEN** the request SHALL abort with `"Download timed out — check your connection."` surfaced in UI with `Retry` and `Dismiss` actions
 
-#### Scenario: Timeout is configurable
-- **WHEN** `DownloadButton` or `DownloadCourseButton` is invoked
-- **THEN** the caller SHALL be able to pass a `timeoutMs` option (default 30000) which sets the `AbortSignal.timeout()` value
+### Requirement: Download resume and safe cache clearing
+When a story or course download is interrupted and retried, already-cached stories and audio tracks SHALL be skipped; clearing content cache on `/downloads` SHALL preserve unsynced `pendingQueue` and `progress` entries.
 
-#### Scenario: No timeout when signal is not provided
-- **WHEN** no `timeoutMs` is specified
-- **THEN** the system SHALL use the 30-second default fallback
-
-### Requirement: Download resume skips already-cached assets
-When a course download is interrupted and retried, the system SHALL skip audio and illustration URLs that are already present in the IndexedDB cache.
-
-#### Scenario: Retry skips cached audio
-- **WHEN** `DownloadCourseButton` downloads a course that previously failed mid-way AND some audio URLs are already in the IndexedDB `audio` store
-- **THEN** the system SHALL NOT re-fetch those URLs and SHALL count them as already completed in the progress indicator
-
-#### Scenario: Retry re-fetches partially cached story
-- **WHEN** `DownloadCourseButton` retries a course AND a story's JSON is cached but some of its audio is missing
-- **THEN** the system SHALL skip the story JSON download and SHALL fetch only the missing audio URLs
-
-#### Scenario: No resume on explicit re-download
-- **WHEN** the user explicitly removes a course and re-downloads it
-- **THEN** the system SHALL download all assets fresh, ignoring any residual cache entries
+#### Scenario: Retry skips cached stories and audio
+- **WHEN** `DownloadCourseButton` downloads or resumes a course using `storyIds`
+- **THEN** already-cached stories and audio URLs SHALL NOT be re-fetched and `syncCourseMetadata` SHALL record the accurate `storyCount` and `totalSizeBytes`

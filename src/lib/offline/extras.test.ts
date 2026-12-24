@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import "fake-indexeddb/auto";
 
-import { getStoryCacheDB, resetStoryCacheDB, type CachedStoryData } from "./db";
+import {
+  BLOB_PUBLIC_BASE,
+  type CachedStoryData,
+  extractStoryAudioUrls,
+  getStoryCacheDB,
+  resetStoryCacheDB,
+  resolveAudioNetworkUrl,
+} from "./db";
 
 const SAMPLE_STORY: CachedStoryData = {
   id: 101,
@@ -175,7 +182,9 @@ test("compressed story size is smaller than uncompressed for large data", async 
   assert.ok(retrieved);
   assert.equal(retrieved.data.elements.length, 50);
   assert.ok(retrieved.size_bytes > 0);
-  assert.ok(retrieved.compressed === undefined || retrieved.compressed === true);
+  assert.ok(
+    retrieved.compressed === undefined || retrieved.compressed === true,
+  );
 });
 
 test("compression fallback when CompressionStream is unavailable", async () => {
@@ -212,4 +221,99 @@ test("compression does not affect audio cache", async () => {
   const retrieved = await db.getCachedAudio("audio/test.mp3");
   assert.ok(retrieved);
   assert.equal(retrieved.byteLength, 100);
+});
+
+test("compressed story omits duplicate uncompressed data on disk and saves space", async () => {
+  if (typeof CompressionStream === "undefined") return;
+  const db = getStoryCacheDB();
+  const repetitiveElements = Array.from({ length: 60 }, (_, i) => ({
+    type: "LINE",
+    line: {
+      content: {
+        text: `Repeated dialogue line number ${i % 4} for gzip ratio verification.`,
+        audio: { url: `audio/989/track_${i % 3}.mp3` },
+      },
+    },
+  }));
+  const payload: CachedStoryData = {
+    ...SAMPLE_STORY,
+    id: 601,
+    elements: repetitiveElements,
+  };
+  const uncompressedLength = new TextEncoder().encode(
+    JSON.stringify(payload),
+  ).byteLength;
+
+  await db.saveStory(601, payload);
+
+  const rawRecord = await (await db.getDb()).get("stories", 601);
+  assert.ok(rawRecord);
+  assert.equal(rawRecord.compressed, true);
+  assert.equal(rawRecord.data, undefined);
+  assert.ok(rawRecord.size_bytes < uncompressedLength);
+
+  const hydrated = await db.getStory(601);
+  assert.ok(hydrated);
+  assert.equal(hydrated.data.elements.length, 60);
+});
+
+test("extractStoryAudioUrls and resolveAudioNetworkUrl handle nested and relative Blob URLs", () => {
+  const elements = [
+    {
+      type: "HEADER",
+      learningLanguageTitleContent: {
+        text: "Good morning",
+        audio: { url: "audio/989/9a5413ae.mp3" },
+      },
+    },
+    {
+      type: "LINE",
+      line: {
+        content: {
+          text: "Hola",
+          audio: { url: "audio/6252/510799dc.mp3" },
+        },
+      },
+    },
+    {
+      type: "MULTIPLE_CHOICE",
+      question: {
+        text: "Question",
+        audio: { url: "https://cdn.example.com/q.mp3" },
+      },
+    },
+  ];
+
+  const urls = extractStoryAudioUrls(elements);
+  assert.deepEqual(urls, [
+    "audio/989/9a5413ae.mp3",
+    "audio/6252/510799dc.mp3",
+    "https://cdn.example.com/q.mp3",
+  ]);
+  assert.equal(
+    resolveAudioNetworkUrl("audio/989/9a5413ae.mp3"),
+    `${BLOB_PUBLIC_BASE}audio/989/9a5413ae.mp3`,
+  );
+  assert.equal(resolveAudioNetworkUrl("/sound_done.mp3"), "/sound_done.mp3");
+});
+
+test("clearContentCache removes cached stories and audio while preserving pendingQueue and progress", async () => {
+  const db = getStoryCacheDB();
+  await db.saveStory(101, SAMPLE_STORY);
+  await db.cacheAudio("audio/test.mp3", new ArrayBuffer(64), "audio/mpeg");
+  await db.markCourseDownloaded("es-en", 1, 512);
+  await db.markOfflineDone("es-en", 101);
+  await db.enqueue({
+    type: "completion",
+    payload: { storyId: 101, time: Date.now() },
+  });
+
+  await db.clearContentCache();
+
+  assert.equal(await db.getStory(101), undefined);
+  assert.equal(await db.getCachedAudio("audio/test.mp3"), undefined);
+  assert.equal(await db.getCourse("es-en"), undefined);
+  assert.equal(await db.getPendingCount(), 1);
+  const progress = await db.getProgress("es-en");
+  assert.ok(progress["101"] > 0);
 });

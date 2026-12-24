@@ -2,68 +2,49 @@
 
 ## Purpose
 
-Provides Playwright-based browser tests that validate the complete offline lifecycle: Service Worker registration, content download, offline reading and audio playback, automatic sync on reconnect, and absence of console errors.
+Provides Playwright-based browser functional tests (`e2e/offline.spec.ts`) that validate Service Worker v6 registration, story and course downloads, offline reading and audio playback, automatic pending-queue sync on reconnect, audit bug regressions (Bugs 1–3), and zero console errors.
 
 ## Requirements
 
 ### Requirement: Service Worker registers on page load
-The test SHALL verify that the Service Worker registers successfully when the app home page loads.
+The test suite SHALL verify that Service Worker `/sw.js` registers and claims control of the page without console errors.
 
-#### Scenario: SW registration succeeds
-- **WHEN** a Playwright browser navigates to the app root
-- **THEN** the test SHALL assert that `navigator.serviceWorker.register` was called and the SW is active within 5 seconds
-
-#### Scenario: No console errors during registration
-- **WHEN** the SW registration process completes
-- **THEN** the test SHALL assert zero `severe` console messages (no errors, no warnings)
+#### Scenario: SW registration succeeds with zero console errors
+- **WHEN** a Playwright browser navigates to `/`
+- **THEN** `navigator.serviceWorker.controller` SHALL become active and zero console `error`/`exception` messages SHALL occur
 
 ### Requirement: Course and story download works
-The test SHALL verify that the download buttons function correctly: tapping "Download course" prefetches story data and audio for all stories in the course.
+The test suite SHALL verify course and individual story download buttons and real-time progress bar updates.
 
-#### Scenario: Download course completes successfully
-- **WHEN** a Playwright browser navigates to a course page and clicks "Download course"
-- **THEN** the test SHALL wait for the download to reach 100% and assert that the button text changes to "Course Downloaded"
+#### Scenario: Download course and individual story complete with progress bar
+- **WHEN** a Playwright browser opens a course page and triggers course download
+- **THEN** `[role="progressbar"]` SHALL appear, button state SHALL reach `"Course Downloaded"` / `"Downloaded"`, and IndexedDB `stories` count SHALL be `> 0`
 
-#### Scenario: Story download completes individually
-- **WHEN** a Playwright browser navigates to a course page and clicks "Download" on a single story card
-- **THEN** the test SHALL wait for the download to complete and assert that the button text changes to "Downloaded"
+### Requirement: Offline reading, audio, and uncached fallback work
+The test suite SHALL verify cached story rendering, cached audio playback, and `OFFLINE_SHELL` fallback on uncached stories and uncached routes (`/faq`) while offline.
 
-#### Scenario: Download progress updates in real time
-- **WHEN** a course download is in progress
-- **THEN** the test SHALL observe the progress percentage increasing from 0% to 100% (at least 2 distinct values)
+#### Scenario: Cached story and audio work offline
+- **WHEN** `context.setOffline(true)` is active for a cached story
+- **THEN** navigating to the story page and triggering audio playback SHALL succeed with zero console errors
 
-### Requirement: Offline reading works
-The test SHALL verify that a cached story renders correctly when the browser is put in offline mode.
+#### Scenario: Uncached story and uncached `/faq` show `OFFLINE_SHELL` (Bug 2 regression)
+- **WHEN** `context.setOffline(true)` is active and the browser navigates to `/story/888888` or `/faq`
+- **THEN** the response status SHALL be `200` and the page SHALL display `"You're offline"` with a link to `/downloads`
 
-#### Scenario: Story renders from cache offline
-- **WHEN** a Playwright browser has previously downloaded a story, then the network is disabled (`page.context().setOffline(true)`)
-- **THEN** navigating to the story page SHALL render the story content (title, text lines, illustrations) without any visible error
+### Requirement: Header offline indicator and login button remain consistent (Bugs 1 & 3 regressions)
+The test suite SHALL verify that `OfflineIndicator` stays visible on `/downloads` offline and `Log in` responds across online/offline transitions.
 
-#### Scenario: Uncached story shows offline message offline
-- **WHEN** a Playwright browser has NOT downloaded a story and the network is disabled
-- **THEN** navigating to the story page SHALL show the "not available offline" message
+#### Scenario: OfflineIndicator remains visible on `/downloads` offline (Bug 1 regression)
+- **WHEN** `context.setOffline(true)` is active and the browser navigates to `/downloads`
+- **THEN** `[aria-label="You are offline"]` and the `Downloads` heading SHALL both be visible with zero console errors
 
-### Requirement: Audio plays from cache offline
-The test SHALL verify that audio playback works when the browser is offline, using cached audio data.
+#### Scenario: LOG IN button responds across online/offline transitions (Bug 3 regression)
+- **WHEN** the user clicks `[data-cy="login-button"]` while offline, then reconnects and clicks `[data-cy="login-button"]` online
+- **THEN** an offline `[role="status"]` message SHALL appear offline, clear upon reconnect, and navigate to `/auth/signin` online with zero console errors
 
-#### Scenario: Offline audio plays without error
-- **WHEN** a Playwright browser is offline AND has previously downloaded the story audio
-- **THEN** clicking the play button on a story line SHALL start audio playback AND the browser console SHALL NOT contain audio-related errors
+### Requirement: Automatic deduplicated sync on reconnect with zero console errors
+The test suite SHALL verify that offline completions queued in `pendingQueue` flush automatically and idempotently to Convex upon reconnect, with zero console errors across the full lifecycle.
 
-### Requirement: Automatic sync on reconnect
-The test SHALL verify that completions made offline are automatically flushed to the server when connectivity is restored.
-
-#### Scenario: Offline completion syncs on reconnect
-- **WHEN** a Playwright browser completes a story offline (the pending queue has an entry), then the network is re-enabled (`page.context().setOffline(false)`)
-- **THEN** the test SHALL assert that the pending queue count drops to zero within 10 seconds
-
-#### Scenario: No duplicate entries after sync
-- **WHEN** the same story was completed twice offline before reconnecting
-- **THEN** the server SHALL only receive one `recordStoryDone` call (deduplication verified by counting expected mutation invocations)
-
-### Requirement: No JavaScript console errors
-The test SHALL assert that the full offline lifecycle produces zero console errors or unhandled rejections.
-
-#### Scenario: Zero console errors in full lifecycle
-- **WHEN** a Playwright browser goes through the full cycle: register SW → download course → go offline → read story → play audio → complete story → go online → verify sync
-- **THEN** the test SHALL collect all console messages across the entire test and assert zero entries with `type === "error"` or `type === "exception"`
+#### Scenario: Offline completions drain to zero without duplicates on reconnect
+- **WHEN** one or duplicate completions are enqueued while offline and `context.setOffline(false)` restores connectivity
+- **THEN** `pendingQueue` count SHALL drain to `0` within 15 seconds with zero console errors

@@ -128,6 +128,7 @@ test.describe("Offline Mode — Reading and Audio", () => {
     // Ensure SW is active before going offline
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
+    await page.waitForTimeout(500);
 
     await context.setOffline(true);
 
@@ -144,6 +145,7 @@ test.describe("Offline Mode — Reading and Audio", () => {
     // ERR_INTERNET_DISCONNECTED.
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
+    await page.waitForTimeout(500);
 
     await context.setOffline(true);
 
@@ -168,6 +170,7 @@ test.describe("Offline Mode — Reading and Audio", () => {
     // Ensure SW is active before going offline
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
+    await page.waitForTimeout(500);
 
     await context.setOffline(true);
 
@@ -216,6 +219,7 @@ test.describe("Offline Mode — Sync and Lifecycle", () => {
     // Ensure SW is active before going offline
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
+    await page.waitForTimeout(500);
 
     await context.setOffline(true);
 
@@ -258,6 +262,7 @@ test.describe("Offline Mode — Sync and Lifecycle", () => {
     // Ensure SW is active before going offline
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
+    await page.waitForTimeout(500);
 
     await context.setOffline(true);
     await page.waitForTimeout(500);
@@ -325,6 +330,96 @@ test.describe("Offline Mode — Sync and Lifecycle", () => {
     await page.waitForTimeout(3_000);
 
     // Verify zero errors throughout the lifecycle
+    const errors = collector.getErrors();
+    expect(errors.length).toBe(0);
+  });
+});
+
+test.describe("Offline Mode — Audit Bug Regressions (r23)", () => {
+  test.beforeEach(async ({ page }) => {
+    await mockExternalRoutes(page);
+  });
+
+  test("Bug 1: OfflineIndicator remains visible when navigating to /downloads offline", async ({
+    page,
+    context,
+  }) => {
+    const collector = createConsoleCollector(page);
+    collector.startCollecting();
+
+    const swActive = await ensureServiceWorkerActive(page);
+    expect(swActive).toBe(true);
+    await page.waitForTimeout(500);
+
+    await context.setOffline(true);
+
+    const offlineBadge = page.locator('[aria-label="You are offline"]');
+    await expect(offlineBadge.first()).toBeVisible({ timeout: 5_000 });
+
+    await page.goto("/downloads");
+    await page.waitForLoadState("domcontentloaded");
+
+    await expect(page.locator("h1", { hasText: "Downloads" })).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(offlineBadge.first()).toBeVisible({ timeout: 5_000 });
+
+    const errors = collector.getErrors();
+    expect(errors.length).toBe(0);
+  });
+
+  test("Bug 2: Uncached route /faq serves OFFLINE_SHELL instead of browser network error", async ({
+    page,
+    context,
+  }) => {
+    const swActive = await ensureServiceWorkerActive(page);
+    expect(swActive).toBe(true);
+    await page.waitForTimeout(500);
+
+    await context.setOffline(true);
+
+    const response = await page.goto("/faq");
+    await page.waitForLoadState("domcontentloaded");
+
+    expect(response?.status()).toBe(200);
+    await expect(page.locator("h1")).toContainText(/you.re offline/i, {
+      timeout: 5_000,
+    });
+    await expect(page.locator('a[href="/downloads"]')).toBeVisible();
+  });
+
+  test("Bug 3: LOG IN button responds across online/offline transitions", async ({
+    page,
+    context,
+  }) => {
+    const collector = createConsoleCollector(page);
+    collector.startCollecting();
+
+    const swActive = await ensureServiceWorkerActive(page);
+    expect(swActive).toBe(true);
+
+    const loginBtn = page.locator('[data-cy="login-button"]').first();
+    await expect(loginBtn).toBeVisible({ timeout: 10_000 });
+
+    // 1. Offline click shows immediate offline feedback instead of silently hanging
+    await context.setOffline(true);
+    await loginBtn.click();
+    await expect(page.locator('[role="status"]')).toContainText(/offline/i, {
+      timeout: 5_000,
+    });
+
+    // 2. Returning online clears notice and clicking LOG IN opens /auth/signin
+    await context.setOffline(false);
+    await expect(page.locator('[role="status"]')).toBeHidden({
+      timeout: 5_000,
+    });
+
+    await loginBtn.click();
+    await expect(page).toHaveURL(/\/auth\/signin/, { timeout: 15_000 });
+    await expect(page.locator("h1", { hasText: /log in/i })).toBeVisible({
+      timeout: 10_000,
+    });
+
     const errors = collector.getErrors();
     expect(errors.length).toBe(0);
   });

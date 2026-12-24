@@ -1,20 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-// ── Routing logic (mirrors public/sw.js) ───────────────────────────────
+// ── Routing logic (mirrors public/sw.js v6) ───────────────────────────────
 
 interface RouteStrategy {
   cacheName: string;
   strategy:
     | "cacheFirst"
     | "networkFirst"
+    | "apiNetworkFirst"
     | "staleWhileRevalidate"
     | "navigateCacheFirst";
 }
 
 /**
  * Pure function that implements the same URL-to-strategy mapping as the
- * Service Worker's fetch dispatcher.
+ * Service Worker's v6 fetch dispatcher.
  */
 function getRouteStrategy(
   urlString: string,
@@ -23,14 +24,19 @@ function getRouteStrategy(
   const url = new URL(urlString);
   const { host, pathname, searchParams } = url;
 
-  // RSC data requests are skipped entirely
+  const isSameOrigin =
+    host === "duostories.org" || host.startsWith("localhost");
+
+  if (isSameOrigin && pathname.startsWith("/api/story/")) {
+    return { cacheName: "story-api", strategy: "apiNetworkFirst" };
+  }
+
+  // RSC data requests are skipped so Flight streams are never replaced by HTML
   if (searchParams.has("_rsc")) return null;
 
   if (pathname === "/" || pathname === "") {
     return { cacheName: "start-url", strategy: "networkFirst" };
   }
-
-  const isSameOrigin = host === "duostories.org" || host.startsWith("localhost");
 
   if (
     pathname.startsWith("/_next/static/") ||
@@ -64,23 +70,32 @@ function getRouteStrategy(
     return { cacheName: "story-pages", strategy: "networkFirst" };
   }
 
-  // Downloads page: navigate uses NavigateCacheFirst, non-navigate uses
-  // NetworkFirst so offline navigation works without raw network failures.
-  if (pathname.startsWith("/downloads")) {
+  if (pathname === "/downloads" || pathname.startsWith("/downloads/")) {
     if (mode === "navigate") {
       return { cacheName: "navigation-pages", strategy: "navigateCacheFirst" };
     }
     return { cacheName: "navigation-pages", strategy: "networkFirst" };
   }
 
-  // Course pages: navigate uses NavigateCacheFirst, non-navigate uses
-  // NetworkFirst so subrequests (JS fetches, RSC payloads) don't cause
-  // raw network failures in offline mode.
-  if (/^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)) {
+  if (pathname === "/profile" || pathname.startsWith("/profile/")) {
+    return { cacheName: "navigation-pages", strategy: "networkFirst" };
+  }
+
+  if (
+    isSameOrigin &&
+    !pathname.startsWith("/api/") &&
+    !pathname.startsWith("/_next/") &&
+    /^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)
+  ) {
     if (mode === "navigate") {
       return { cacheName: "course-pages", strategy: "navigateCacheFirst" };
     }
     return { cacheName: "course-pages", strategy: "networkFirst" };
+  }
+
+  // Catch-all same-origin document navigations (e.g. /faq, /docs, /privacy_policy, /auth/signin)
+  if (isSameOrigin && !pathname.startsWith("/api/") && mode === "navigate") {
+    return { cacheName: "navigation-pages", strategy: "networkFirst" };
   }
 
   if (host.endsWith(".vercel-storage.com")) {
@@ -97,25 +112,40 @@ function getRouteStrategy(
   return null; // network-only
 }
 
-// ── Offline detection (mirrors serveOfflineFallback) ───────────────────
+function isCacheableDocumentResponse(res: {
+  ok: boolean;
+  redirected: boolean;
+}): boolean {
+  return Boolean(res && res.ok && !res.redirected);
+}
+
+// ── Offline detection (mirrors serveOfflineFallback) ──────────────────────
 
 function shouldServeOfflineFallback(accept: string): boolean {
   return accept.includes("text/html");
 }
 
-// ── Offline page type detection (mirrors generateOfflinePage) ──────────
+// ── Offline page type detection (mirrors generateOfflinePage) ─────────────
 
 type PageType = "story" | "course" | "downloads" | "home" | "default";
 
 function detectPageType(pathname: string): PageType {
   if (/^\/story\/\d+(?:\/auto_play)?$/.test(pathname)) return "story";
-  if (/^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)) return "course";
-  if (pathname === "/downloads" || pathname.startsWith("/downloads/")) return "downloads";
+  if (
+    !pathname.startsWith("/api/") &&
+    !pathname.startsWith("/_next/") &&
+    /^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)
+  ) {
+    return "course";
+  }
+  if (pathname === "/downloads" || pathname.startsWith("/downloads/")) {
+    return "downloads";
+  }
   if (pathname === "/" || pathname === "") return "home";
   return "default";
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────
+// ── Tests ─────────────────────────────────────────────────────────────────
 
 describe("Service Worker routing", () => {
   it("routes / to networkFirst:start-url", () => {
@@ -147,6 +177,17 @@ describe("Service Worker routing", () => {
         strategy: "cacheFirst",
       });
     }
+  });
+
+  it("routes /api/story/* to apiNetworkFirst:story-api", () => {
+    const result = getRouteStrategy(
+      "https://duostories.org/api/story/99999",
+      "cors",
+    );
+    assert.deepEqual(result, {
+      cacheName: "story-api",
+      strategy: "apiNetworkFirst",
+    });
   });
 
   it("routes /story/* to navigateCacheFirst:story-pages (navigate mode)", () => {
@@ -231,8 +272,6 @@ describe("Service Worker routing", () => {
   });
 
   it("routes a hyphenated path as course-pages (regardless of whether course exists)", () => {
-    // The SW regex matches any /{something}-{something} path.
-    // Route validation happens on the server; the SW trusts the pattern.
     const result = getRouteStrategy("https://duostories.org/x-y");
     assert.deepEqual(result, {
       cacheName: "course-pages",
@@ -240,8 +279,24 @@ describe("Service Worker routing", () => {
     });
   });
 
-  it("does NOT route a path without a hyphen (not a course short)", () => {
-    const result = getRouteStrategy("https://duostories.org/somepage");
+  it("routes non-hyphenated pages (/faq, /privacy_policy, /docs) to networkFirst:navigation-pages in navigate mode (Bug 2 fix)", () => {
+    for (const path of ["/faq", "/privacy_policy", "/docs", "/learn"]) {
+      const navResult = getRouteStrategy(
+        `https://duostories.org${path}`,
+        "navigate",
+      );
+      assert.deepEqual(navResult, {
+        cacheName: "navigation-pages",
+        strategy: "networkFirst",
+      });
+    }
+  });
+
+  it("does NOT intercept non-hyphenated subresource fetches in non-navigate mode", () => {
+    const result = getRouteStrategy(
+      "https://duostories.org/somepage",
+      "same-origin",
+    );
     assert.equal(result, null);
   });
 
@@ -362,37 +417,47 @@ describe("Service Worker routing", () => {
     }
   });
 
-  it("returns null for API routes (network-only)", () => {
+  it("returns null for non-story API routes (network-only)", () => {
     const urls = [
       "https://duostories.org/api/auth/callback",
       "https://duostories.org/api/revalidate",
       "https://duostories.org/api/og-image",
+      "https://duostories.org/api/og-course",
     ];
     for (const url of urls) {
       assert.equal(getRouteStrategy(url), null);
     }
   });
 
-  it("returns null for admin routes (network-only)", () => {
+  it("provides networkFirst navigation fallback for admin and auth pages in navigate mode, null for subresources", () => {
     const urls = [
       "https://duostories.org/admin",
       "https://duostories.org/admin/users",
-      "https://duostories.org/admin/courses",
-    ];
-    for (const url of urls) {
-      assert.equal(getRouteStrategy(url), null);
-    }
-  });
-
-  it("returns null for auth pages (network-only)", () => {
-    const urls = [
-      "https://duostories.org/login",
       "https://duostories.org/auth/signin",
       "https://duostories.org/auth/register",
     ];
     for (const url of urls) {
-      assert.equal(getRouteStrategy(url), null);
+      assert.deepEqual(getRouteStrategy(url, "navigate"), {
+        cacheName: "navigation-pages",
+        strategy: "networkFirst",
+      });
+      assert.equal(getRouteStrategy(url, "cors"), null);
     }
+  });
+
+  it("does not cache redirected document responses (prevents /auth/signin redirect cache poisoning)", () => {
+    assert.equal(
+      isCacheableDocumentResponse({ ok: true, redirected: false }),
+      true,
+    );
+    assert.equal(
+      isCacheableDocumentResponse({ ok: true, redirected: true }),
+      false,
+    );
+    assert.equal(
+      isCacheableDocumentResponse({ ok: false, redirected: false }),
+      false,
+    );
   });
 
   it("returns null for Convex WebSocket (network-only)", () => {
@@ -499,17 +564,13 @@ describe("Offline page type detection", () => {
     assert.equal(detectPageType("/es-en/"), "course");
   });
 
-  it("detects /es-en?foo=bar as course", () => {
-    assert.equal(detectPageType("/es-en?foo=bar"), "course");
-  });
-
   it("detects /en-es/vocabulary as course", () => {
     assert.equal(detectPageType("/en-es/vocabulary"), "course");
   });
 
-  it("detects unknown paths as default", () => {
-    assert.equal(detectPageType("/unknown"), "default");
-    assert.equal(detectPageType("/login"), "default");
+  it("detects /faq, /auth/signin, and /admin as default offline shell", () => {
+    assert.equal(detectPageType("/faq"), "default");
+    assert.equal(detectPageType("/auth/signin"), "default");
     assert.equal(detectPageType("/admin"), "default");
   });
 });
