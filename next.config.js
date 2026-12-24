@@ -9,6 +9,9 @@ module.exports = {
   partialPrefetching: true,
   experimental: {
     agentUpgrade: "latest",
+    // Disable out-of-band React debug WebSocket stream in `next dev` so cached
+    // pages served by the Service Worker can hydrate when completely offline.
+    reactDebugChannel: false,
   },
   compiler: {
     styledComponents: true,

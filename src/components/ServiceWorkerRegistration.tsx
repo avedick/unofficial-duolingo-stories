@@ -22,6 +22,37 @@ export function ServiceWorkerRegistration() {
 
     let notified = false;
 
+    const warmLoadedStaticAssets = () => {
+      const controller = navigator.serviceWorker.controller;
+      if (!controller || !navigator.onLine) return;
+
+      const urls = new Set<string>();
+      for (const el of document.querySelectorAll<
+        HTMLScriptElement | HTMLLinkElement
+      >("script[src], link[href]")) {
+        const raw = "src" in el ? el.src : el.href;
+        if (raw.includes("/_next/static/")) urls.add(raw);
+      }
+      if (typeof performance !== "undefined" && performance.getEntriesByType) {
+        for (const entry of performance.getEntriesByType("resource")) {
+          if (entry.name.includes("/_next/static/")) {
+            urls.add(entry.name);
+          }
+        }
+      }
+      if (urls.size > 0) {
+        controller.postMessage({
+          type: "cache-static-assets",
+          urls: Array.from(urls),
+        });
+      }
+    };
+
+    navigator.serviceWorker.addEventListener(
+      "controllerchange",
+      warmLoadedStaticAssets,
+    );
+
     const init = async () => {
       try {
         const { Workbox: WB } = await import("workbox-window");
@@ -41,6 +72,7 @@ export function ServiceWorkerRegistration() {
         // SW activated and controlling the page
         wb.addEventListener("activated", () => {
           console.info("[SW] Service worker activated");
+          warmLoadedStaticAssets();
         });
 
         // New SW waiting to activate (normal lifecycle state)
@@ -54,12 +86,20 @@ export function ServiceWorkerRegistration() {
         });
 
         await wb.register();
+        warmLoadedStaticAssets();
       } catch (error) {
         console.error("[SW] Failed to register service worker:", error);
       }
     };
 
     init();
+
+    return () => {
+      navigator.serviceWorker.removeEventListener(
+        "controllerchange",
+        warmLoadedStaticAssets,
+      );
+    };
   }, []);
 
   if (!updateAvailable) return null;

@@ -132,9 +132,14 @@ export function LogInButton({
     setIsCheckingSession(true);
 
     try {
-      const freshSession = await authClient.getSession({
-        query: { disableCookieCache: true },
-      });
+      const freshSession = await Promise.race([
+        authClient.getSession({
+          query: { disableCookieCache: true },
+        }),
+        new Promise<null>((resolve) => {
+          window.setTimeout(() => resolve(null), 1_200);
+        }),
+      ]);
       if (freshSession?.data?.user) {
         onSessionRefresh?.();
         router.refresh();

@@ -26,7 +26,7 @@ const CACHE_NAMES = {
 
 const STATIC_IMAGE_RE = /\.(?:svg|png|jpe?g|webp|gif|ico|avif)$/i;
 const STATIC_AUDIO_RE = /\.(?:mp3|wav|ogg|m4a)$/i;
-const NEXT_STATIC_ASSET_RE = /\/_next\/static\/[^"'\s<>()\\]+/g;
+const NEXT_STATIC_ASSET_RE = /\/_next\/static\/[^"'\s<>\\]+/g;
 const PRECACHE_IMAGES = [
   "/Duostories.svg",
   "/badges/app-store-badge.svg",
@@ -103,6 +103,32 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("message", (event) => {
+  if (
+    event.data?.type === "cache-static-assets" &&
+    Array.isArray(event.data.urls)
+  ) {
+    event.waitUntil(
+      (async () => {
+        try {
+          const staticCache = await caches.open(CACHE_NAMES.nextStatic);
+          const urls = event.data.urls.filter(
+            (u) => typeof u === "string" && u.includes("/_next/static/"),
+          );
+          await Promise.allSettled(
+            urls.map(async (assetUrl) => {
+              const existing = await staticCache.match(assetUrl);
+              if (!existing) {
+                await staticCache.add(assetUrl);
+              }
+            }),
+          );
+          event.source?.postMessage({ type: "static-assets-cached" });
+        } catch {}
+      })(),
+    );
+    return;
+  }
+
   if (event.data?.type === "get-cached-story-count") {
     event.waitUntil(
       (async () => {
