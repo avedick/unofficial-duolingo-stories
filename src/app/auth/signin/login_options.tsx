@@ -1,21 +1,20 @@
 "use client";
-import React from "react";
 import Link from "next/link";
-import { useInput } from "@/lib/hooks";
 import posthog from "posthog-js";
-
-import { GetIcon } from "@/components/icons";
-import Button from "@/components/ui/button";
-import Input from "@/components/ui/input";
-import { SpinnerBlue } from "@/components/ui/spinner";
+import React from "react";
 import { ProviderProps } from "@/app/auth/signin/page";
-import { authClient } from "@/lib/auth-client";
 import {
   authAlertErrorClass,
   authHeadingClass,
   authInlineLinkClass,
   authParagraphClass,
 } from "@/components/auth/styles";
+import { GetIcon } from "@/components/icons";
+import Button from "@/components/ui/button";
+import Input from "@/components/ui/input";
+import { SpinnerBlue } from "@/components/ui/spinner";
+import { authClient } from "@/lib/auth-client";
+import { useInput } from "@/lib/hooks";
 
 const PENDING_SIGNIN_STORAGE_KEY = "posthog_pending_signin";
 
@@ -35,7 +34,20 @@ export function LoginOptions(props: {
   const [usernameInput, usernameInputSetValue] = useInput("");
   const [passwordInput, passwordInputSetValue] = useInput("");
 
+  const clearPendingSigninFlag = () => {
+    if (typeof window !== "undefined") {
+      window.sessionStorage.removeItem(PENDING_SIGNIN_STORAGE_KEY);
+    }
+  };
+
   const handleOAuthProviderClick = async (provider: ProviderProps) => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setState({
+        error: "You are offline. Check your internet connection and try again.",
+      });
+      return;
+    }
+
     if (typeof window !== "undefined") {
       window.sessionStorage.setItem(
         PENDING_SIGNIN_STORAGE_KEY,
@@ -50,24 +62,41 @@ export function LoginOptions(props: {
       provider: provider.id,
       provider_name: provider.name,
     });
-    const { data, error } = await authClient.signIn.social({
-      provider: provider.id,
-      callbackURL: callbackUrl,
-    });
-    if (error) {
-      if (typeof window !== "undefined") {
-        window.sessionStorage.removeItem(PENDING_SIGNIN_STORAGE_KEY);
+    try {
+      const { data, error } = await authClient.signIn.social({
+        provider: provider.id,
+        callbackURL: callbackUrl,
+      });
+      if (error) {
+        clearPendingSigninFlag();
+        setState({ error: error.message ?? "Sign in error." });
+        return;
       }
-      setState({ error: error.message ?? "Sign in error." });
-      return;
-    }
-    if (data?.url) {
-      window.location.href = data.url;
+      if (data?.url) {
+        window.location.href = data.url;
+      }
+    } catch (err) {
+      clearPendingSigninFlag();
+      setState({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Network error while signing in. Please try again.",
+      });
     }
   };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isPending) return;
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setState({
+        error: "You are offline. Check your internet connection and try again.",
+      });
+      return;
+    }
+
     setIsPending(true);
     setState({ error: null });
 
@@ -81,28 +110,37 @@ export function LoginOptions(props: {
     }
 
     const identifier = usernameInput.trim();
-    const { error } = identifier.includes("@")
-      ? await authClient.signIn.email({
-          email: identifier,
-          password: passwordInput,
-          callbackURL: callbackUrl,
-        })
-      : await authClient.signIn.username({
-          username: identifier,
-          password: passwordInput,
-          callbackURL: callbackUrl,
-        });
+    try {
+      const { error } = identifier.includes("@")
+        ? await authClient.signIn.email({
+            email: identifier,
+            password: passwordInput,
+            callbackURL: callbackUrl,
+          })
+        : await authClient.signIn.username({
+            username: identifier,
+            password: passwordInput,
+            callbackURL: callbackUrl,
+          });
 
-    if (error) {
-      if (typeof window !== "undefined") {
-        window.sessionStorage.removeItem(PENDING_SIGNIN_STORAGE_KEY);
+      if (error) {
+        clearPendingSigninFlag();
+        setState({ error: error.message ?? "Sign in error." });
+        setIsPending(false);
+        return;
       }
-      setState({ error: error.message ?? "Sign in error." });
-      setIsPending(false);
-      return;
-    }
 
-    window.location.href = callbackUrl;
+      window.location.href = callbackUrl;
+    } catch (err) {
+      clearPendingSigninFlag();
+      setState({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Network error while signing in. Please try again.",
+      });
+      setIsPending(false);
+    }
   };
 
   return (
@@ -135,7 +173,7 @@ export function LoginOptions(props: {
           name="password"
           placeholder="Password"
         />
-        <Button data-cy="submit" variant="primary">
+        <Button data-cy="submit" variant="primary" disabled={isPending}>
           {isPending ? <SpinnerBlue /> : "Log in"}
         </Button>
       </form>

@@ -1,20 +1,22 @@
 /**
  * Duostories Service Worker
  *
- * Cache strategies (no Workbox dependency):
+ * Cache strategies (no Workbox runtime dependency):
  *   - CacheFirst:          serve from cache if available; fetch & cache on miss.
  *   - NetworkFirst:        try network, fall back to cache on failure, then offline page.
+ *   - ApiNetworkFirst:     try network for JSON API routes, fall back to cached JSON or 503 JSON.
  *   - StaleWhileRevalidate:serve from cache immediately, re-fetch in background.
  *   - NavigateCacheFirst:  serve cached page first for navigations, refresh in background;
  *                          fall back to offline page (with IndexedDB reader) on miss/offline.
  */
 
-const CACHE_VERSION = "v5";
+const CACHE_VERSION = "v6";
 const CACHE_NAMES = {
   startUrl: `start-url-${CACHE_VERSION}`,
   nextStatic: `next-static-${CACHE_VERSION}`,
   images: `images-${CACHE_VERSION}`,
   storyPages: `story-pages-${CACHE_VERSION}`,
+  storyApi: `story-api-${CACHE_VERSION}`,
   coursePages: `course-pages-${CACHE_VERSION}`,
   navigatePages: `navigation-pages-${CACHE_VERSION}`,
   audio: `audio-${CACHE_VERSION}`,
@@ -24,6 +26,7 @@ const CACHE_NAMES = {
 
 const STATIC_IMAGE_RE = /\.(?:svg|png|jpe?g|webp|gif|ico|avif)$/i;
 const STATIC_AUDIO_RE = /\.(?:mp3|wav|ogg|m4a)$/i;
+const NEXT_STATIC_ASSET_RE = /\/_next\/static\/[^"'\s<>()\\]+/g;
 const PRECACHE_IMAGES = [
   "/Duostories.svg",
   "/badges/app-store-badge.svg",
@@ -31,27 +34,50 @@ const PRECACHE_IMAGES = [
 ];
 const PRECACHE_STATIC = ["/darklight.js"];
 const PRECACHE_AUDIO = ["/sound_done.mp3"];
+const PRECACHE_PAGES = ["/downloads"];
 
 function isOfflineEnv() {
   return (
-    typeof self.navigator !== "undefined" &&
-    self.navigator.onLine === false
+    typeof self.navigator !== "undefined" && self.navigator.onLine === false
   );
+}
+
+async function precacheAppPage(pagePath, navCache, staticCache) {
+  try {
+    const response = await fetch(pagePath, { credentials: "same-origin" });
+    if (!response.ok || response.redirected) return;
+
+    await navCache.put(pagePath, response.clone());
+    const html = await response.text();
+    const assetMatches = html.match(NEXT_STATIC_ASSET_RE) || [];
+    const uniqueAssets = Array.from(new Set(assetMatches));
+    await Promise.allSettled(
+      uniqueAssets.map((assetPath) => staticCache.add(assetPath)),
+    );
+  } catch {
+    // Ignore page precache failures during install
+  }
 }
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       try {
-        const [imgCache, staticCache, audioCache] = await Promise.all([
-          caches.open(CACHE_NAMES.images),
-          caches.open(CACHE_NAMES.nextStatic),
-          caches.open(CACHE_NAMES.audio),
-        ]);
+        const [imgCache, staticCache, audioCache, navCache] = await Promise.all(
+          [
+            caches.open(CACHE_NAMES.images),
+            caches.open(CACHE_NAMES.nextStatic),
+            caches.open(CACHE_NAMES.audio),
+            caches.open(CACHE_NAMES.navigatePages),
+          ],
+        );
         await Promise.allSettled([
           ...PRECACHE_IMAGES.map((asset) => imgCache.add(asset)),
           ...PRECACHE_STATIC.map((asset) => staticCache.add(asset)),
           ...PRECACHE_AUDIO.map((asset) => audioCache.add(asset)),
+          ...PRECACHE_PAGES.map((pagePath) =>
+            precacheAppPage(pagePath, navCache, staticCache),
+          ),
         ]);
       } catch {
         // Ignore precache failures while offline
@@ -86,7 +112,10 @@ self.addEventListener("message", (event) => {
             const tx = req.result.transaction("stories", "readonly");
             const countReq = tx.objectStore("stories").count();
             countReq.onsuccess = () => {
-              event.source?.postMessage({ type: "cached-story-count", count: countReq.result });
+              event.source?.postMessage({
+                type: "cached-story-count",
+                count: countReq.result,
+              });
             };
           };
         } catch {}
@@ -104,7 +133,10 @@ self.addEventListener("message", (event) => {
             const tx = req.result.transaction("pendingQueue", "readonly");
             const countReq = tx.objectStore("pendingQueue").count();
             countReq.onsuccess = () => {
-              event.source?.postMessage({ type: "pending-queue-count", count: countReq.result });
+              event.source?.postMessage({
+                type: "pending-queue-count",
+                count: countReq.result,
+              });
             };
           };
         } catch {}
@@ -119,7 +151,11 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   const { host, pathname } = url;
 
-  if (pathname === "/api/auth/sign-out" && request.method === "POST") {
+  if (
+    (pathname === "/api/auth/sign-out" ||
+      pathname.startsWith("/api/auth/sign-in")) &&
+    request.method === "POST"
+  ) {
     event.waitUntil(
       Promise.all([
         caches.delete(CACHE_NAMES.auth),
@@ -157,11 +193,13 @@ self.addEventListener("fetch", (event) => {
 
         try {
           const response = await fetch(request);
-          if (response.ok) {
+          if (response.ok && !response.redirected) {
             const clone = response.clone();
             caches
               .open(CACHE_NAMES.auth)
               .then((cache) => cache.put(request, clone));
+          } else if (response.status === 401 || response.status === 403) {
+            caches.delete(CACHE_NAMES.auth).catch(() => {});
           }
           return response;
         } catch {
@@ -172,8 +210,20 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Skip Next.js RSC data fetches so they don't break offline rendering
+  if (
+    url.origin === self.location.origin &&
+    pathname.startsWith("/api/story/")
+  ) {
+    event.respondWith(apiNetworkFirst(event, request, CACHE_NAMES.storyApi));
+    return;
+  }
+
+  // Skip Next.js RSC Flight requests so HTML fallback never corrupts Flight parsing;
+  // fail fast when offline so Next.js immediately triggers document navigation.
   if (url.searchParams.has("_rsc")) {
+    if (isOfflineEnv()) {
+      event.respondWith(Response.error());
+    }
     return;
   }
 
@@ -220,7 +270,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (pathname.startsWith("/downloads")) {
+  if (pathname === "/downloads" || pathname.startsWith("/downloads/")) {
     if (request.mode === "navigate") {
       event.respondWith(
         navigateCacheFirst(event, request, CACHE_NAMES.navigatePages),
@@ -238,7 +288,12 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (/^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)) {
+  if (
+    url.origin === self.location.origin &&
+    !pathname.startsWith("/api/") &&
+    !pathname.startsWith("/_next/") &&
+    /^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname)
+  ) {
     if (request.mode === "navigate") {
       event.respondWith(
         navigateCacheFirst(event, request, CACHE_NAMES.coursePages),
@@ -246,6 +301,15 @@ self.addEventListener("fetch", (event) => {
     } else {
       event.respondWith(networkFirst(event, request, CACHE_NAMES.coursePages));
     }
+    return;
+  }
+
+  if (
+    url.origin === self.location.origin &&
+    !pathname.startsWith("/api/") &&
+    request.mode === "navigate"
+  ) {
+    event.respondWith(networkFirst(event, request, CACHE_NAMES.navigatePages));
     return;
   }
 
@@ -275,6 +339,10 @@ async function fromCache(requestOrUrl, cacheName) {
 
 function isCacheableResponse(response) {
   return Boolean(response && (response.ok || response.type === "opaque"));
+}
+
+function isCacheableDocumentResponse(response) {
+  return Boolean(response && response.ok && !response.redirected);
 }
 
 function storeInCache(event, cacheKey, response, cacheName) {
@@ -317,10 +385,32 @@ async function cacheFirst(event, request, cacheName) {
   }
 }
 
+async function apiNetworkFirst(event, request, cacheName) {
+  try {
+    const response = await fetch(request);
+    if (isCacheableDocumentResponse(response)) {
+      storeInCache(event, request, response, cacheName);
+    }
+    return response;
+  } catch {
+    const cached = await fromCache(request, cacheName);
+    if (cached) {
+      return cached;
+    }
+    return new Response(
+      JSON.stringify({ error: "Service Unavailable: Offline" }),
+      {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      },
+    );
+  }
+}
+
 async function networkFirst(event, request, cacheName) {
   try {
     const response = await fetch(request);
-    if (response.ok) {
+    if (isCacheableDocumentResponse(response)) {
       storeInCache(event, request, response, cacheName);
     }
     return response;
@@ -340,7 +430,7 @@ async function navigateCacheFirst(event, request, cacheName) {
       event.waitUntil(
         fetch(request)
           .then((response) => {
-            if (response.ok) {
+            if (isCacheableDocumentResponse(response)) {
               storeInCache(event, request, response, cacheName);
             }
           })
@@ -352,7 +442,7 @@ async function navigateCacheFirst(event, request, cacheName) {
 
   try {
     const response = await fetch(request);
-    if (response.ok) {
+    if (isCacheableDocumentResponse(response)) {
       storeInCache(event, request, response, cacheName);
     }
     return response;
@@ -414,7 +504,10 @@ function generateOfflinePage(fallbackUrl) {
     self.location?.origin || "https://duostories.org",
   );
   const pathname = url.pathname;
-  const isCoursePage = /^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname);
+  const isCoursePage =
+    !pathname.startsWith("/api/") &&
+    !pathname.startsWith("/_next/") &&
+    /^\/[^/]+-[^/]+(?:\/.*)?$/.test(pathname);
   const isStoryPage = /^\/story\/\d+(?:\/auto_play)?$/.test(pathname);
   const isDownloadsPage =
     pathname === "/downloads" || pathname.startsWith("/downloads/");
@@ -448,6 +541,8 @@ h1{font-size:1.5rem;margin-bottom:.5rem}
 p{color:#666}
 .offline{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:80vh;text-align:center}
 .offline h1{font-size:2rem}
+.offline-pill{display:inline-flex;align-items:center;gap:.35rem;background:#fee2e2;color:#991b1b;border-radius:999px;padding:.2rem .65rem;font-size:.75rem;font-weight:600}
+.top-bar{display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem;font-size:.85rem}
 .btn{display:inline-block;padding:.5rem 1.2rem;font-size:.95rem;border:1px solid #bbb;border-radius:7px;cursor:pointer;background:#f8f8f8;text-decoration:none;color:#333;margin:.3rem 0}
 .btn:hover{background:#eee;border-color:#999}
 .loading{text-align:center;padding:3rem;color:#999}
@@ -499,6 +594,17 @@ a:hover{text-decoration:underline}
     return reqPromise(indexedDB.open(DB, VER));
   }
 
+  async function unpackStoryData(cached) {
+    if (!cached) return null;
+    if (cached.data && Array.isArray(cached.data.elements)) return cached.data;
+    if (cached.compressed && cached.compressedBytes && typeof DecompressionStream !== "undefined") {
+      var stream = new Blob([cached.compressedBytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+      var text = await new Response(stream).text();
+      return JSON.parse(text);
+    }
+    return cached.data || null;
+  }
+
   function esc(s) {
     return (typeof s === "string" ? s : "")
       .replace(/&/g, "&amp;")
@@ -523,13 +629,18 @@ a:hover{text-decoration:underline}
     setTimeout(function() { t.classList.remove("show"); }, 3000);
   }
 
+  function offlineBadgeHtml() {
+    return '<span class="offline-pill" aria-label="You are offline">You are offline</span>';
+  }
+
   function offlineMsg() {
     A.innerHTML =
       '<div class="offline">' +
+      '<div style="margin-bottom:.75rem">' + offlineBadgeHtml() + '</div>' +
       '<div style="font-size:3.5rem;margin-bottom:.75rem">📡</div>' +
       '<h1>You&rsquo;re offline</h1>' +
       '<p style="margin-top:.5rem">This page isn&rsquo;t available offline. Check your connection and try again.</p>' +
-      '<p style="margin-top:.25rem;color:#888">Stories you&rsquo;ve read before are still available.</p>' +
+      '<p style="margin-top:.25rem;color:#888">Stories you&rsquo;ve downloaded before are still available.</p>' +
       '<div style="margin-top:1rem"><a class="btn" href="/downloads">Downloaded stories →</a></div>' +
       '<a class="btn" href="/" style="margin-top:.5rem">← Home</a>' +
       '</div>';
@@ -543,6 +654,7 @@ a:hover{text-decoration:underline}
       await awaitTx(tx);
 
       var h = '<div style="max-width:700px;margin:0 auto;padding:1rem">';
+      h += '<div class="top-bar"><span>Duostories</span>' + offlineBadgeHtml() + '</div>';
       h += '<div style="text-align:center;padding:2rem 0 1rem"><div style="font-size:3rem;margin-bottom:.5rem">📡</div>';
       h += '<h1>You&rsquo;re offline</h1>';
       h += '<p style="color:#888;margin-top:.5rem">You can still read downloaded stories.</p></div>';
@@ -576,15 +688,15 @@ a:hover{text-decoration:underline}
       if (!courses || courses.length === 0) {
         A.innerHTML =
           '<div style="max-width:700px;margin:0 auto;padding:1rem">' +
+          '<div class="top-bar"><a href="/">← Home</a>' + offlineBadgeHtml() + '</div>' +
           '<h1>Downloads</h1>' +
           '<p style="color:#888;margin-top:.5rem">No downloaded stories yet. Browse courses online and download stories to read them offline.</p>' +
-          '<p style="margin-top:.75rem"><a href="/" class="btn">← Home</a></p>' +
           '</div>';
         return;
       }
 
       var h = '<div style="max-width:700px;margin:0 auto;padding:1rem">';
-      h += '<p style="font-size:.85rem;margin-bottom:.5rem"><a href="/">Home</a></p>';
+      h += '<div class="top-bar"><a href="/">← Home</a>' + offlineBadgeHtml() + '</div>';
       h += '<h1>Downloads</h1>';
       h += '<p style="font-size:.85rem;color:#888;margin-bottom:.75rem">' + courses.length + ' course' + (courses.length !== 1 ? "s" : "") + ' cached</p>';
       for (var i = 0; i < courses.length; i++) {
@@ -613,21 +725,27 @@ a:hover{text-decoration:underline}
         return;
       }
 
+      var unpacked = [];
+      for (var j = 0; j < (stories ? stories.length : 0); j++) {
+        var sdItem = await unpackStoryData(stories[j]);
+        unpacked.push({ storyId: stories[j].storyId, data: sdItem || {} });
+      }
+
       var h = '<div style="max-width:700px;margin:0 auto;padding:1rem">';
-      h += '<p style="font-size:.85rem;margin-bottom:.5rem"><a href="/downloads">Downloads</a> &middot; <a href="/">Home</a></p>';
+      h += '<div class="top-bar"><span><a href="/downloads">Downloads</a> &middot; <a href="/">Home</a></span>' + offlineBadgeHtml() + '</div>';
       h += '<h1>' + esc(cs) + '</h1>';
-      var cnt = course && course.storyCount ? Number(course.storyCount) : (stories ? stories.length : 0);
+      var cnt = course && course.storyCount ? Number(course.storyCount) : unpacked.length;
       h += '<p style="font-size:.85rem;color:#888;margin-bottom:.5rem">' + cnt + ' story' + (cnt !== 1 ? "ies" : "y") + '</p>';
 
-      if (stories && stories.length > 0) {
+      if (unpacked.length > 0) {
         h += '<div class="section-title">Stories</div><ul style="list-style:none;padding:0">';
-        stories.sort(function(a, b) {
-          return (a.data && b.data)
+        unpacked.sort(function(a, b) {
+          return (a.data && b.data && a.data.set_id && b.data.set_id)
             ? ((a.data.set_id - b.data.set_id) || (a.data.id - b.data.id))
             : (a.storyId - b.storyId);
         });
-        for (var i = 0; i < stories.length; i++) {
-          var s = stories[i];
+        for (var i = 0; i < unpacked.length; i++) {
+          var s = unpacked[i];
           var sd = s.data || {};
           var nm = sd.from_language_name || sd.name || ("Story " + s.storyId);
           h += '<li style="padding:.3rem 0"><a href="/story/' + esc(String(s.storyId)) + '" style="display:block;padding:.35rem .5rem;border-radius:4px">' + esc(nm) + '</a></li>';
@@ -718,15 +836,21 @@ a:hover{text-decoration:underline}
       var db = await openDB();
       var tx = db.transaction(["stories", "progress"], "readonly");
       var cached = await reqPromise(tx.objectStore("stories").get(sid));
-      if (!cached || !cached.data) {
+      if (!cached) {
         await awaitTx(tx);
         offlineMsg();
         return;
       }
-      var sd = cached.data;
-      var cs = sd.course_short || "";
-      var prog = await reqPromise(tx.objectStore("progress").get(cs));
+      var cs = cached.course_short || (cached.data && cached.data.course_short) || "";
+      var prog = cs ? await reqPromise(tx.objectStore("progress").get(cs)) : null;
       await awaitTx(tx);
+
+      var sd = await unpackStoryData(cached);
+      if (!sd) {
+        offlineMsg();
+        return;
+      }
+      cs = sd.course_short || cs;
 
       var elems = sd.elements || [];
       _lines = elems
@@ -735,7 +859,7 @@ a:hover{text-decoration:underline}
           var content = l.line && l.line.content ? l.line.content : null;
           var speaker = l.line && l.line.characterName ? l.line.characterName + ": " : "";
           var txt = (content && content.text) || l.text || "";
-          var hints = content && Array.isArray(content.hints) ? content.hints.join(" ") : "";
+          var hints = content && Array.isArray(content.hints) ? content.hints.join(" ") : (content && typeof content.hints === "string" ? content.hints : "");
           return {
             t: txt ? speaker + txt : "",
             r: hints || l.hint || l.translation || ""
@@ -752,7 +876,7 @@ a:hover{text-decoration:underline}
       var total = _lines.length;
 
       var h = '<div class="reader">';
-      h += '<p style="font-size:.85rem;margin-bottom:.3rem"><a href="/' + esc(cs) + '">← Back to course</a></p>';
+      h += '<div class="top-bar"><a href="/' + esc(cs) + '">← Back to course</a>' + offlineBadgeHtml() + '</div>';
       h += '<h1>' + esc(nm) + '</h1>';
       if (total === 0) {
         h += '<p style="color:#888;margin-top:.75rem">No lines in this story.</p>';

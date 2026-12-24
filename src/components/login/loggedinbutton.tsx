@@ -1,12 +1,9 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSelectedLayoutSegments } from "next/navigation";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import Button from "@/components/ui/button";
-import { authClient } from "@/lib/auth-client";
-import { isAdmin, isContributor } from "@/lib/userInterface";
-import { resetPostHogUser } from "@/lib/posthog-user";
 import {
   Menu,
   MenuContent,
@@ -14,6 +11,9 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "@/components/ui/menu";
+import { authClient } from "@/lib/auth-client";
+import { resetPostHogUser } from "@/lib/posthog-user";
+import { isAdmin, isContributor } from "@/lib/userInterface";
 
 function themeToLightOrDark(
   theme: string | null,
@@ -54,7 +54,6 @@ function useDarkLight() {
     undefined,
   );
   const inactiveTheme = activeTheme === "light" ? "dark" : "light";
-  //...
 
   useEffect(() => {
     if (activeTheme === undefined) {
@@ -72,31 +71,116 @@ function useDarkLight() {
   };
 }
 
-function useIsOnline() {
-  const [isOnline, setIsOnline] = useState(true);
-
-  useEffect(() => {
-    setIsOnline(navigator.onLine);
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-    return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
-    };
-  }, []);
-
-  return isOnline;
+function subscribeOnline(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("online", onStoreChange);
+  window.addEventListener("offline", onStoreChange);
+  window.addEventListener("pageshow", onStoreChange);
+  return () => {
+    window.removeEventListener("online", onStoreChange);
+    window.removeEventListener("offline", onStoreChange);
+    window.removeEventListener("pageshow", onStoreChange);
+  };
 }
 
-export function LogInButton() {
+function getOnlineSnapshot(): boolean {
+  if (
+    typeof navigator === "undefined" ||
+    typeof navigator.onLine !== "boolean"
+  ) {
+    return true;
+  }
+  return navigator.onLine;
+}
+
+function useIsOnline() {
+  return useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true);
+}
+
+export function LogInButton({
+  onSessionRefresh,
+}: {
+  onSessionRefresh?: () => void;
+} = {}) {
   const router = useRouter();
+  const isOnline = useIsOnline();
+  const [showOfflineNotice, setShowOfflineNotice] = useState(false);
+  const [isCheckingSession, setIsCheckingSession] = useState(false);
+
+  useEffect(() => {
+    if (isOnline && showOfflineNotice) {
+      setShowOfflineNotice(false);
+    }
+  }, [isOnline, showOfflineNotice]);
+
+  useEffect(() => {
+    if (!showOfflineNotice) return;
+    const timer = window.setTimeout(() => {
+      setShowOfflineNotice(false);
+    }, 4_000);
+    return () => window.clearTimeout(timer);
+  }, [showOfflineNotice]);
+
+  const handleLoginClick = async () => {
+    if (!getOnlineSnapshot()) {
+      setShowOfflineNotice(true);
+      return;
+    }
+
+    setShowOfflineNotice(false);
+    if (isCheckingSession) return;
+    setIsCheckingSession(true);
+
+    try {
+      const freshSession = await authClient.getSession({
+        query: { disableCookieCache: true },
+      });
+      if (freshSession?.data?.user) {
+        onSessionRefresh?.();
+        router.refresh();
+        setIsCheckingSession(false);
+        return;
+      }
+    } catch {
+      // Proceed to sign-in page if probing current session fails
+    }
+
+    const originPathname =
+      typeof window !== "undefined" ? window.location.pathname : "";
+    router.push("/auth/signin");
+
+    window.setTimeout(() => {
+      setIsCheckingSession(false);
+      if (
+        typeof window !== "undefined" &&
+        getOnlineSnapshot() &&
+        window.location.pathname === originPathname &&
+        window.location.pathname !== "/auth/signin"
+      ) {
+        window.location.assign("/auth/signin");
+      }
+    }, 1_200);
+  };
+
   return (
-    <Button onClick={() => router.push("/auth/signin")} data-cy="login-button">
-      Log in
-    </Button>
+    <div className="relative inline-flex items-center">
+      <Button
+        onClick={() => {
+          void handleLoginClick();
+        }}
+        data-cy="login-button"
+      >
+        Log in
+      </Button>
+      {showOfflineNotice && (
+        <div
+          role="status"
+          className="absolute right-0 top-full z-50 mt-2 w-60 rounded-lg border border-red-300 bg-[var(--body-background)] p-2.5 text-left text-[calc(12/16*1rem)] font-semibold text-red-700 shadow-lg"
+        >
+          You are offline. Reconnect to the internet to log in.
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -104,6 +188,7 @@ export function LoggedInButton({
   page,
   course_id,
   user,
+  onSessionRefresh,
 }: {
   page: string;
   course_id?: string;
@@ -113,11 +198,10 @@ export function LoggedInButton({
     role?: boolean | string | null;
     admin?: boolean | null;
   };
+  onSessionRefresh?: () => void;
 }) {
-  //const { data: session } = useSession();
   const controls = useDarkLight();
   const isOnline = useIsOnline();
-  const router = useRouter();
 
   const segment = useSelectedLayoutSegments();
   if (course_id === "segment") {
@@ -131,15 +215,9 @@ export function LoggedInButton({
   let stories_link = "/";
   if (course_id) stories_link = "/" + course_id;
 
-  if (user === undefined)
-    return (
-      <Button
-        onClick={() => router.push("/auth/signin")}
-        data-cy="login-button"
-      >
-        Log in
-      </Button>
-    );
+  if (user === undefined) {
+    return <LogInButton onSessionRefresh={onSessionRefresh} />;
+  }
 
   const canContribute = isContributor(user ?? null);
   const isAdminUser = isAdmin(user ?? null);

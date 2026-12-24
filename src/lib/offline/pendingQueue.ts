@@ -1,10 +1,35 @@
-import { getStoryCacheDB } from "./db";
 import type { PendingOperation } from "./db";
-import type { FunctionReference } from "convex/server";
+import { getStoryCacheDB } from "./db";
 
 const MAX_RETRIES = 5;
 const INITIAL_BACKOFF_MS = 1_000;
 const BACKOFF_MULTIPLIER = 2;
+
+export const OFFLINE_QUEUE_EVENT = "duostories:offline-queue-updated";
+export const OFFLINE_QUEUE_CHANNEL = "duostories-offline-queue";
+
+/**
+ * Notify same-tab listeners and sibling tabs that the offline pending queue
+ * or local sync state has changed.
+ */
+export function notifyOfflineQueueUpdated(): void {
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_EVENT));
+    } catch {
+      // Ignore in restricted environments
+    }
+  }
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const channel = new BroadcastChannel(OFFLINE_QUEUE_CHANNEL);
+      channel.postMessage({ type: OFFLINE_QUEUE_EVENT });
+      channel.close();
+    } catch {
+      // Ignore if BroadcastChannel is unavailable
+    }
+  }
+}
 
 /**
  * Process a single pending operation: call the Convex mutation and remove
@@ -34,7 +59,10 @@ async function processOperation(
   throw new Error(result.error ?? "flush failed"); // will be retried
 }
 
-export async function flushPendingQueue(
+let activeFlushPromise: Promise<{ flushed: number; failed: number }> | null =
+  null;
+
+async function runFlushPendingQueue(
   onFlushItem: (
     op: PendingOperation,
   ) => Promise<{ ok: boolean; error?: string }>,
@@ -50,7 +78,9 @@ export async function flushPendingQueue(
 
   for (const op of pending) {
     if (op.type !== "completion") {
-      latestByStory.set(`feedback:${op.id}`, op);
+      const fbKey = `feedback:${op.id}`;
+      seenOrder.push(fbKey);
+      latestByStory.set(fbKey, op);
       continue;
     }
     const payload = op.payload as { storyId?: number };
@@ -101,7 +131,22 @@ export async function flushPendingQueue(
     }
   }
 
+  notifyOfflineQueueUpdated();
   return { flushed, failed };
+}
+
+export async function flushPendingQueue(
+  onFlushItem: (
+    op: PendingOperation,
+  ) => Promise<{ ok: boolean; error?: string }>,
+): Promise<{ flushed: number; failed: number }> {
+  if (activeFlushPromise) {
+    return activeFlushPromise;
+  }
+  activeFlushPromise = runFlushPendingQueue(onFlushItem).finally(() => {
+    activeFlushPromise = null;
+  });
+  return activeFlushPromise;
 }
 
 export function getBackoffDelay(retryCount: number): number {
@@ -109,7 +154,7 @@ export function getBackoffDelay(retryCount: number): number {
   return INITIAL_BACKOFF_MS * Math.pow(BACKOFF_MULTIPLIER, retryCount - 1);
 }
 
-export { MAX_RETRIES, INITIAL_BACKOFF_MS };
+export { INITIAL_BACKOFF_MS, MAX_RETRIES };
 
 export function isPermanentlyFailed(op: PendingOperation): boolean {
   return (op.retries ?? 0) >= MAX_RETRIES;
