@@ -1,9 +1,14 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
-import { getStoryCacheDB } from "@/lib/offline/db";
-import type { CachedCourse, CachedStory } from "@/lib/offline/db";
 import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import {
+  type CachedCourse,
+  type CachedStory,
+  getStoryCacheDB,
+  notifyOfflineCacheUpdated,
+  OFFLINE_CACHE_EVENT,
+} from "@/lib/offline/db";
 
 export default function DownloadsPage() {
   const [courses, setCourses] = useState<CachedCourse[]>([]);
@@ -17,16 +22,38 @@ export default function DownloadsPage() {
   const loadData = useCallback(async () => {
     try {
       const dbInstance = await db.getDb();
-      const allCourses = await dbInstance.getAll("courses");
-      setCourses(allCourses);
+      const storedCourses = await dbInstance.getAll("courses");
 
       const allStories = await db.listCachedStories();
       const grouped: Record<string, CachedStory[]> = {};
       for (const story of allStories) {
-        const key = story.course_short;
+        const key = story.course_short || "unknown";
         if (!grouped[key]) grouped[key] = [];
         grouped[key].push(story);
       }
+
+      const courseMap = new Map<string, CachedCourse>();
+      for (const course of storedCourses) {
+        courseMap.set(course.courseShort, course);
+      }
+      for (const [courseShort, courseStories] of Object.entries(grouped)) {
+        if (!courseMap.has(courseShort)) {
+          const storiesBytes = courseStories.reduce(
+            (sum, s) => sum + (s.size_bytes || 0),
+            0,
+          );
+          courseMap.set(courseShort, {
+            courseShort,
+            downloadedAt: Math.max(
+              ...courseStories.map((s) => s.lastFetched || 0),
+            ),
+            storyCount: courseStories.length,
+            totalSizeBytes: storiesBytes,
+          });
+        }
+      }
+
+      setCourses(Array.from(courseMap.values()));
       setStories(grouped);
 
       const totalSize = await db.getCacheSize();
@@ -49,14 +76,40 @@ export default function DownloadsPage() {
   }, [db]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+
+    if (typeof window === "undefined") return;
+    const handleCacheUpdate = () => {
+      void loadData();
+    };
+    window.addEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+    return () => {
+      window.removeEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+    };
   }, [loadData]);
 
   const handleClearCourse = useCallback(
     async (courseShort: string) => {
       try {
         await db.removeCourse(courseShort);
-        setSelectedCourse(null);
+        if (selectedCourse === courseShort) {
+          setSelectedCourse(null);
+        }
+        notifyOfflineCacheUpdated(courseShort);
+        await loadData();
+      } catch {
+        // ignore
+      }
+    },
+    [db, loadData, selectedCourse],
+  );
+
+  const handleRemoveStory = useCallback(
+    async (courseShort: string, storyId: number) => {
+      try {
+        await db.deleteStory(storyId);
+        await db.syncCourseMetadata(courseShort, false);
+        notifyOfflineCacheUpdated(courseShort);
         await loadData();
       } catch {
         // ignore
@@ -67,14 +120,9 @@ export default function DownloadsPage() {
 
   const handleClearAll = useCallback(async () => {
     try {
-      const dbInstance = await db.getDb();
-      await dbInstance.clear("stories");
-      await dbInstance.clear("audio");
-      await dbInstance.clear("illustrations");
-      await dbInstance.clear("progress");
-      await dbInstance.clear("pendingQueue");
-      await dbInstance.clear("courses");
+      await db.clearContentCache();
       setSelectedCourse(null);
+      notifyOfflineCacheUpdated();
       await loadData();
     } catch {
       // ignore
@@ -124,10 +172,13 @@ export default function DownloadsPage() {
       <div className="space-y-3">
         {courses.map((course) => {
           const courseStories = stories[course.courseShort] ?? [];
-          const size = courseStories.reduce(
+          const storiesSize = courseStories.reduce(
             (sum, s) => sum + (s.size_bytes || 0),
             0,
           );
+          const displaySize = Math.max(course.totalSizeBytes || 0, storiesSize);
+          const count =
+            courseStories.length > 0 ? courseStories.length : course.storyCount;
           const isExpanded = selectedCourse === course.courseShort;
 
           return (
@@ -135,50 +186,64 @@ export default function DownloadsPage() {
               key={course.courseShort}
               className="rounded-xl border border-[var(--overview-hr)]"
             >
-              <button
-                type="button"
-                onClick={() =>
-                  setSelectedCourse(isExpanded ? null : course.courseShort)
-                }
-                className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-[var(--body-background-dim)]"
-              >
-                <div>
+              <div className="flex w-full items-center justify-between px-4 py-3 transition-colors hover:bg-[var(--body-background-dim)]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedCourse(isExpanded ? null : course.courseShort)
+                  }
+                  className="flex flex-1 items-center text-left"
+                >
                   <span className="font-semibold">{course.courseShort}</span>
                   <span className="ml-2 text-[calc(12/16*1rem)] text-[var(--text-color-dim)]">
-                    {courseStories.length} story
-                    {courseStories.length !== 1 ? "ies" : "y"}
+                    {count} {count !== 1 ? "stories" : "story"}
                   </span>
-                </div>
+                </button>
                 <div className="flex items-center gap-3">
+                  <Link
+                    href={`/${course.courseShort}`}
+                    className="text-[calc(12/16*1rem)] font-semibold text-[var(--link-color)] hover:underline"
+                  >
+                    Open course
+                  </Link>
                   <span className="text-[calc(12/16*1rem)] text-[var(--text-color-dim)]">
-                    {formatSize(size)}
+                    {formatSize(displaySize)}
                   </span>
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleClearCourse(course.courseShort);
+                    onClick={() => {
+                      void handleClearCourse(course.courseShort);
                     }}
                     className="text-[calc(12/16*1rem)] text-red-500 hover:underline"
                   >
                     Remove
                   </button>
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className={`transition-transform ${isExpanded ? "rotate-180" : ""}`}
-                    aria-hidden="true"
+                  <button
+                    type="button"
+                    aria-label={
+                      isExpanded ? "Collapse stories" : "Expand stories"
+                    }
+                    onClick={() =>
+                      setSelectedCourse(isExpanded ? null : course.courseShort)
+                    }
                   >
-                    <polyline points="6 9 12 15 18 9" />
-                  </svg>
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className={`transition-transform ${isExpanded ? "rotate-180" : ""}`}
+                      aria-hidden="true"
+                    >
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </button>
                 </div>
-              </button>
+              </div>
 
               {isExpanded && (
                 <div className="border-t border-[var(--overview-hr)]">
@@ -188,22 +253,42 @@ export default function DownloadsPage() {
                     </p>
                   ) : (
                     <ul className="divide-y divide-[var(--overview-hr)]">
-                      {courseStories.map((story) => (
-                        <li
-                          key={story.storyId}
-                          className="flex items-center justify-between px-4 py-2.5 text-[calc(13/16*1rem)]"
-                        >
-                          <Link
-                            href={`/story/${story.storyId}`}
-                            className="text-[var(--link-color)] hover[underline]"
+                      {courseStories.map((story) => {
+                        const title =
+                          story.data?.from_language_name ||
+                          `Story #${story.storyId}`;
+                        return (
+                          <li
+                            key={story.storyId}
+                            className="flex items-center justify-between px-4 py-2.5 text-[calc(13/16*1rem)]"
                           >
-                            {story.data?.id ?? story.storyId}
-                          </Link>
-                          <span className="text-[calc(12/16*1rem)] text-[var(--text-color-dim)]">
-                            {formatSize(story.size_bytes || 0)}
-                          </span>
-                        </li>
-                      ))}
+                            <Link
+                              href={`/story/${story.storyId}`}
+                              className="font-medium text-[var(--link-color)] hover:underline"
+                            >
+                              {title}
+                            </Link>
+                            <div className="flex items-center gap-3">
+                              <span className="text-[calc(12/16*1rem)] text-[var(--text-color-dim)]">
+                                {formatSize(story.size_bytes || 0)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void handleRemoveStory(
+                                    course.courseShort,
+                                    story.storyId,
+                                  );
+                                }}
+                                aria-label={`Remove ${title}`}
+                                className="text-[calc(12/16*1rem)] text-red-500 hover:underline"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>

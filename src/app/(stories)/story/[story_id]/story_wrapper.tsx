@@ -1,15 +1,28 @@
 "use client";
-import React from "react";
-
-import { useRouter, useSearchParams } from "next/navigation";
+import { api } from "@convex/_generated/api";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
-import StoryProgress from "@/components/StoryProgress";
-import { useNavigationMode } from "@/components/NavigationModeProvider";
+import { useRouter, useSearchParams } from "next/navigation";
+import posthog from "posthog-js";
+import React from "react";
 import { StoryData } from "@/app/(stories)/story/[story_id]/getStory";
 import type { StoryCrossLinksData } from "@/app/(stories)/story/[story_id]/getStoryCrossLinks";
-import { api } from "@convex/_generated/api";
-import posthog from "posthog-js";
+import { DownloadButton } from "@/components/DownloadButton";
+import { useNavigationMode } from "@/components/NavigationModeProvider";
+import StoryProgress from "@/components/StoryProgress";
 import { authClient } from "@/lib/auth-client";
+import { getAudioCache } from "@/lib/offline/audioCache";
+import {
+  type CachedStoryData,
+  getStoryCacheDB,
+  type PendingOperation,
+} from "@/lib/offline/db";
+import {
+  getDeviceUserAgent,
+  getOrCreateDeviceId,
+  OFFLINE_STORAGE_VERSION,
+} from "@/lib/offline/deviceId";
+import { flushPendingQueue } from "@/lib/offline/pendingQueue";
+import { useStoryCache } from "@/lib/offline/useOfflineCache";
 import {
   getCurrentPostHogUser,
   identifyPostHogUser,
@@ -19,16 +32,6 @@ import {
   HIDE_STORY_QUESTIONS_COOKIE,
   isStoryQuestionsDisabled,
 } from "@/lib/story-preferences";
-import { getStoryCacheDB } from "@/lib/offline/db";
-import { flushPendingQueue } from "@/lib/offline/pendingQueue";
-import type { PendingOperation } from "@/lib/offline/db";
-import { useStoryCache } from "@/lib/offline/useOfflineCache";
-import type { CachedStoryData } from "@/lib/offline/db";
-import {
-  getDeviceUserAgent,
-  getOrCreateDeviceId,
-  OFFLINE_STORAGE_VERSION,
-} from "@/lib/offline/deviceId";
 
 // Read on the client so the server-rendered story page stays cacheable.
 function readHideStoryQuestionsCookie() {
@@ -38,6 +41,23 @@ function readHideStoryQuestionsCookie() {
     .find((entry) => entry.startsWith(prefix))
     ?.slice(prefix.length);
   return isStoryQuestionsDisabled(value);
+}
+
+function normalizeStoryHeader(story: StoryData): StoryData {
+  const fallbackIllustration = story.illustrations?.active;
+  if (!fallbackIllustration) return story;
+  const needsHeaderFix = story.elements.some(
+    (el) => el.type === "HEADER" && !el.illustrationUrl,
+  );
+  if (!needsHeaderFix) return story;
+  return {
+    ...story,
+    elements: story.elements.map((el) =>
+      el.type === "HEADER" && !el.illustrationUrl
+        ? { ...el, illustrationUrl: fallbackIllustration }
+        : el,
+    ),
+  };
 }
 
 type StoryWrapperProps = {
@@ -85,25 +105,6 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     !sessionError &&
     convexAuth.isAuthenticated === Boolean(sessionUser?.id);
   const role = typeof sessionUser?.role === "string" ? sessionUser.role : null;
-  const editHrefBase =
-    role === "contributor" || role === "admin"
-      ? `/editor/course/${story.course_short}/story/${story.id}`
-      : undefined;
-  const rawLine = searchParams.get("line");
-  const parsedLine = typeof rawLine === "string" ? Number(rawLine) : undefined;
-  const initialFocusLine =
-    parsedLine !== undefined && Number.isFinite(parsedLine) && parsedLine > 0
-      ? parsedLine
-      : undefined;
-  const nextStep = useQuery(
-    api.storyDone.getNextStoryForCurrentUserInCourse,
-    sessionUser?.id
-      ? {
-          courseShort: story.course_short,
-          currentStoryId: story.id,
-        }
-      : "skip",
-  );
 
   // === Offline cache integration ===
   const [isOnline, setIsOnline] = React.useState(true);
@@ -120,32 +121,54 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     };
   }, []);
 
-  const normalizedStory = React.useMemo(() => {
-    const fallbackIllustration = story.illustrations?.active;
-    if (!fallbackIllustration) return story;
-    const needsHeaderFix = story.elements.some(
-      (el) => el.type === "HEADER" && !el.illustrationUrl,
-    );
-    if (!needsHeaderFix) return story;
-    return {
-      ...story,
-      elements: story.elements.map((el) =>
-        el.type === "HEADER" && !el.illustrationUrl
-          ? { ...el, illustrationUrl: fallbackIllustration }
-          : el,
-      ),
+  // Revoke any offline audio blob URLs on unmount to avoid memory leaks
+  React.useEffect(() => {
+    return () => {
+      getAudioCache().cleanup();
     };
-  }, [story]);
+  }, []);
 
-  const { data: cachedData, isFromCache } = useStoryCache(
+  const normalizedStory = React.useMemo(
+    () => normalizeStoryHeader(story),
+    [story],
+  );
+
+  const { data: cachedData } = useStoryCache(
     normalizedStory.id,
     isOnline ? (normalizedStory as unknown as CachedStoryData) : undefined,
     isOnline,
   );
 
+  const effectiveStory = React.useMemo(() => {
+    if (!isOnline && cachedData) {
+      return normalizeStoryHeader(cachedData as unknown as StoryData);
+    }
+    return normalizedStory;
+  }, [cachedData, isOnline, normalizedStory]);
+
+  const editHrefBase =
+    role === "contributor" || role === "admin"
+      ? `/editor/course/${effectiveStory.course_short}/story/${effectiveStory.id}`
+      : undefined;
+  const rawLine = searchParams.get("line");
+  const parsedLine = typeof rawLine === "string" ? Number(rawLine) : undefined;
+  const initialFocusLine =
+    parsedLine !== undefined && Number.isFinite(parsedLine) && parsedLine > 0
+      ? parsedLine
+      : undefined;
+  const nextStep = useQuery(
+    api.storyDone.getNextStoryForCurrentUserInCourse,
+    isOnline && sessionUser?.id
+      ? {
+          courseShort: effectiveStory.course_short,
+          currentStoryId: effectiveStory.id,
+        }
+      : "skip",
+  );
+
   const savedStoryPreferences = useQuery(
     api.userPreferences.getCurrentStoryPreferences,
-    convexAuth.isAuthenticated ? {} : "skip",
+    isOnline && convexAuth.isAuthenticated ? {} : "skip",
   );
   React.useEffect(() => {
     if (!convexAuth.isAuthenticated) {
@@ -159,7 +182,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     }
     setEffectiveHideStoryQuestions(readHideStoryQuestionsCookie());
   }, [convexAuth.isAuthenticated, savedStoryPreferences]);
-  const showNextStoryAction = Boolean(nextStep?.nextStoryId);
+  const showNextStoryAction = isOnline && Boolean(nextStep?.nextStoryId);
   const nextStoryPreview = useQuery(
     api.storyRead.getStoryPreviewByLegacyId,
     showNextStoryAction && nextStep?.nextStoryId
@@ -173,20 +196,20 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
         identifyPostHogUser(await getCurrentPostHogUser());
       }
       posthog.capture(eventName, {
-        story_id: story.id,
-        story_name: story.from_language_name,
-        course_id: story.course_id,
-        course_short: story.course_short,
-        learning_language: story.learning_language_long,
+        story_id: effectiveStory.id,
+        story_name: effectiveStory.from_language_name,
+        course_id: effectiveStory.course_id,
+        course_short: effectiveStory.course_short,
+        learning_language: effectiveStory.learning_language_long,
       });
     },
     [
       sessionUser,
-      story.id,
-      story.from_language_name,
-      story.course_id,
-      story.course_short,
-      story.learning_language_long,
+      effectiveStory.id,
+      effectiveStory.from_language_name,
+      effectiveStory.course_id,
+      effectiveStory.course_short,
+      effectiveStory.learning_language_long,
     ],
   );
 
@@ -203,7 +226,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
       ? "Review stories"
       : undefined;
 
-  // Auto-flush pending queue when coming back online
+  // Auto-flush pending queue when coming back online while inside StoryReader
   React.useEffect(() => {
     const handleOnline = async () => {
       let syncedAny = false;
@@ -265,7 +288,6 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     try {
       await captureStoryEvent("story_completed");
 
-      // If offline, save completion to IndexedDB pending queue and local progress
       if (
         typeof navigator !== "undefined" &&
         typeof navigator.onLine === "boolean" &&
@@ -274,15 +296,18 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
         const db = getStoryCacheDB();
         await db.enqueue({
           type: "completion",
-          payload: { storyId: story.id, time: Date.now() },
+          payload: { storyId: effectiveStory.id, time: Date.now() },
         });
-        await db.markOfflineDone(story.course_short, story.id);
+        await db.markOfflineDone(
+          effectiveStory.course_short,
+          effectiveStory.id,
+        );
         succeeded = true;
         return true;
       }
 
       await recordStoryDone({
-        legacyStoryId: story.id,
+        legacyStoryId: effectiveStory.id,
         time: Date.now(),
       });
       succeeded = true;
@@ -305,8 +330,9 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   }
 
   function navigateToOverview() {
-    const setHash = story.set_id > 0 ? `#${story.set_id}` : "";
-    router.push(`/${story.course_short}${setHash}`);
+    const setHash =
+      effectiveStory.set_id > 0 ? `#${effectiveStory.set_id}` : "";
+    router.push(`/${effectiveStory.course_short}${setHash}`);
   }
 
   async function onEnd() {
@@ -314,7 +340,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     if (!didComplete) return;
     if (showNextStoryAction && nextStep?.nextStoryId) {
       posthog.capture("story_end_next_clicked", {
-        language: story.learning_language_long,
+        language: effectiveStory.learning_language_long,
         story_id: nextStep.nextStoryId,
         completed_count: nextStep.completedCount,
         total_count: nextStep.totalCount,
@@ -326,16 +352,19 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   }
 
   const shouldShowDefaultFinishedButton =
-    !sessionUser?.id || nextStep === undefined || nextStep === null;
+    !isOnline ||
+    !sessionUser?.id ||
+    nextStep === undefined ||
+    nextStep === null;
   const showFinishedPrimaryAction =
-    completionAuthReady &&
+    (completionAuthReady || !isOnline) &&
     (shouldShowDefaultFinishedButton || Boolean(finishedLabel));
 
   return (
     <>
       <StoryProgress
-        key={`${story.id}:${initialFocusLine ?? "start"}:${mode}`}
-        story={normalizedStory}
+        key={`${effectiveStory.id}:${initialFocusLine ?? "start"}:${mode}`}
+        story={effectiveStory}
         crossLinks={crossLinks}
         editHrefBase={editHrefBase}
         initialFocusLine={initialFocusLine}
@@ -343,7 +372,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
           hide_questions: effectiveHideStoryQuestions,
           show_all: false,
           show_names: false,
-          rtl: story.learning_language_rtl,
+          rtl: effectiveStory.learning_language_rtl,
           highlight_name: highlight_name,
           hideNonHighlighted: hideNonHighlighted,
           setHighlightName: setHighlightName,
@@ -352,7 +381,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
           setShowHints: () => {},
           show_audio: true,
           setShowAudio: () => {},
-          id: story.id,
+          id: effectiveStory.id,
           show_title_page: mode === "hard",
         }}
         onEnd={onEnd}
@@ -361,6 +390,15 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
         nextStoryPreview={nextStoryPreview}
         showFinishedPrimaryAction={showFinishedPrimaryAction}
       />
+      {isOnline && (
+        <div className="fixed right-4 bottom-24 z-20">
+          <DownloadButton
+            storyId={effectiveStory.id}
+            storyData={effectiveStory as unknown as CachedStoryData}
+            courseShort={effectiveStory.course_short}
+          />
+        </div>
+      )}
     </>
   );
 }

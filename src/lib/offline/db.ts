@@ -1,4 +1,130 @@
-import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { type DBSchema, type IDBPDatabase, openDB } from "idb";
+
+export const BLOB_PUBLIC_BASE =
+  "https://ptoqrnbx8ghuucmt.public.blob.vercel-storage.com/";
+
+export const OFFLINE_QUEUE_EVENT = "duostories:offline-queue-updated";
+export const OFFLINE_QUEUE_CHANNEL = "duostories-offline-queue";
+export const OFFLINE_CACHE_EVENT = "duostories:offline-cache-updated";
+
+/**
+ * Notify same-tab listeners and sibling tabs that the offline pending queue
+ * has changed.
+ */
+export function notifyOfflineQueueUpdated(): void {
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_EVENT));
+    } catch {
+      // Ignore in restricted environments
+    }
+  }
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const channel = new BroadcastChannel(OFFLINE_QUEUE_CHANNEL);
+      channel.postMessage({ type: OFFLINE_QUEUE_EVENT });
+      channel.close();
+    } catch {
+      // Ignore if BroadcastChannel is unavailable
+    }
+  }
+}
+
+/**
+ * Notify same-tab UI components (e.g. DownloadButton / DownloadCourseButton)
+ * that cached story or course state in IndexedDB has changed.
+ */
+export function notifyOfflineCacheUpdated(courseShort?: string): void {
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(
+        new CustomEvent(OFFLINE_CACHE_EVENT, { detail: { courseShort } }),
+      );
+    } catch {
+      // Ignore in restricted environments
+    }
+  }
+}
+
+/**
+ * Resolves a relative Vercel Blob audio path (e.g. "audio/12/ab.mp3") to a
+ * full HTTPS URL for network fetching, leaving absolute/blob/root URLs intact.
+ */
+export function resolveAudioNetworkUrl(url: string): string {
+  if (
+    url.startsWith("http://") ||
+    url.startsWith("https://") ||
+    url.startsWith("blob:") ||
+    url.startsWith("/")
+  ) {
+    return url;
+  }
+  return `${BLOB_PUBLIC_BASE}${url}`;
+}
+
+/**
+ * Extracts all unique audio track URLs from raw story elements, supporting
+ * top-level `element.audio`, `element.line.content.audio`,
+ * `element.learningLanguageTitleContent.audio`, and `element.question.audio`.
+ */
+export function extractStoryAudioUrls(elements: unknown[]): string[] {
+  const urls = new Set<string>();
+
+  if (!Array.isArray(elements)) return [];
+
+  const addMaybeAudio = (candidate: unknown) => {
+    if (!candidate || typeof candidate !== "object") return;
+    const audio = candidate as { url?: unknown };
+    if (typeof audio.url === "string" && audio.url.trim().length > 0) {
+      urls.add(audio.url);
+    }
+  };
+
+  for (const element of elements) {
+    if (!element || typeof element !== "object") continue;
+    const el = element as Record<string, unknown>;
+    addMaybeAudio(el.audio);
+
+    if (el.line && typeof el.line === "object") {
+      const lineObj = el.line as Record<string, unknown>;
+      if (lineObj.content && typeof lineObj.content === "object") {
+        addMaybeAudio((lineObj.content as Record<string, unknown>).audio);
+      }
+    }
+
+    if (
+      el.learningLanguageTitleContent &&
+      typeof el.learningLanguageTitleContent === "object"
+    ) {
+      addMaybeAudio(
+        (el.learningLanguageTitleContent as Record<string, unknown>).audio,
+      );
+    }
+
+    if (el.question && typeof el.question === "object") {
+      addMaybeAudio((el.question as Record<string, unknown>).audio);
+    }
+  }
+
+  return Array.from(urls);
+}
+
+/**
+ * Stored representation of a story in IndexedDB.
+ * When `compressed` is true, `data` is omitted on disk so only `compressedBytes`
+ * occupies storage space, and `getStory` / `listCachedStories` hydrate `data`
+ * transparently on read.
+ */
+interface StoredCachedStory {
+  storyId: number;
+  data?: CachedStoryData;
+  lastFetched: number;
+  lastModified?: string;
+  size_bytes: number;
+  course_short: string;
+  compressed?: boolean;
+  compressedBytes?: ArrayBuffer | Uint8Array;
+}
 
 /**
  * Database schema for offline story caching.
@@ -6,7 +132,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 interface StoryCacheDBSchema extends DBSchema {
   stories: {
     key: number;
-    value: CachedStory;
+    value: StoredCachedStory;
     indexes: { by_course: string };
   };
   audio: {
@@ -65,7 +191,7 @@ export interface CachedStoryData {
 }
 
 /**
- * Cached story in IndexedDB.
+ * Hydrated cached story returned to callers.
  */
 export interface CachedStory {
   storyId: number;
@@ -75,7 +201,7 @@ export interface CachedStory {
   lastModified?: string;
   size_bytes: number;
   course_short: string;
-  /** Whether the data field is gzip-compressed. */
+  /** Whether the data field was gzip-compressed on disk. */
   compressed?: boolean;
   /** Gzip-compressed JSON bytes — populated when compressed is true. */
   compressedBytes?: ArrayBuffer | Uint8Array;
@@ -144,6 +270,7 @@ const DB_VERSION = 1;
  */
 export class StoryCacheDB {
   private db: IDBPDatabase<StoryCacheDBSchema> | null = null;
+  private loggedCompressionFallback = false;
 
   /**
    * Get or create the database instance.
@@ -153,7 +280,6 @@ export class StoryCacheDB {
 
     this.db = await openDB<StoryCacheDBSchema>(DB_NAME, DB_VERSION, {
       upgrade(db, _oldVersion, _newVersion, _transaction) {
-        // Stories store
         if (!db.objectStoreNames.contains("stories")) {
           const storiesStore = db.createObjectStore("stories", {
             keyPath: "storyId",
@@ -161,22 +287,18 @@ export class StoryCacheDB {
           storiesStore.createIndex("by_course", "course_short");
         }
 
-        // Audio store
         if (!db.objectStoreNames.contains("audio")) {
           db.createObjectStore("audio", { keyPath: "url" });
         }
 
-        // Illustrations store
         if (!db.objectStoreNames.contains("illustrations")) {
           db.createObjectStore("illustrations", { keyPath: "url" });
         }
 
-        // Progress store
         if (!db.objectStoreNames.contains("progress")) {
           db.createObjectStore("progress", { keyPath: "courseShort" });
         }
 
-        // Pending queue store
         if (!db.objectStoreNames.contains("pendingQueue")) {
           const queueStore = db.createObjectStore("pendingQueue", {
             keyPath: "id",
@@ -185,7 +307,6 @@ export class StoryCacheDB {
           queueStore.createIndex("by_created", "createdAt");
         }
 
-        // Courses store
         if (!db.objectStoreNames.contains("courses")) {
           db.createObjectStore("courses", { keyPath: "courseShort" });
         }
@@ -205,12 +326,39 @@ export class StoryCacheDB {
     }
   }
 
+  /**
+   * Decompresses a stored story record into a full `CachedStory` with `data`.
+   */
+  private async hydrateStory(
+    raw: StoredCachedStory,
+  ): Promise<CachedStory | undefined> {
+    if (raw.compressed && raw.compressedBytes) {
+      const decompressed = await this.decompress(raw.compressedBytes, true);
+      const parsed = JSON.parse(decompressed) as CachedStoryData;
+      return {
+        ...raw,
+        data: parsed,
+      };
+    }
+
+    if (raw.data) {
+      return {
+        ...raw,
+        data: raw.data,
+      };
+    }
+
+    return undefined;
+  }
+
   // =========================================================================
   // Stories CRUD
   // =========================================================================
 
   /**
-   * Save a story to cache.
+   * Save a story to cache. When `CompressionStream` is available, only the
+   * gzip-compressed payload (`compressedBytes`) is stored in IndexedDB without
+   * duplicating the uncompressed `data` object on disk.
    */
   async saveStory(
     storyId: number,
@@ -219,21 +367,41 @@ export class StoryCacheDB {
   ): Promise<void> {
     const db = await this.getDb();
     const dataStr = JSON.stringify(data);
-    const compressorAvailable = typeof CompressionStream !== "undefined";
+    const compressorAvailable =
+      typeof CompressionStream !== "undefined" &&
+      typeof DecompressionStream !== "undefined";
+
+    if (!compressorAvailable && !this.loggedCompressionFallback) {
+      this.loggedCompressionFallback = true;
+      console.warn(
+        "[StoryCacheDB] CompressionStream unavailable; storing story JSON uncompressed.",
+      );
+    }
+
     const compressedBytes = compressorAvailable
       ? await this.compress(dataStr)
-      : new TextEncoder().encode(dataStr);
+      : undefined;
+    const rawLength = new TextEncoder().encode(dataStr).byteLength;
 
-    const story: CachedStory = {
-      storyId,
-      data,
-      lastFetched: Date.now(),
-      lastModified,
-      size_bytes: compressedBytes.byteLength,
-      course_short: data.course_short,
-      compressed: compressorAvailable,
-      compressedBytes,
-    };
+    const story: StoredCachedStory = compressorAvailable
+      ? {
+          storyId,
+          lastFetched: Date.now(),
+          lastModified,
+          size_bytes: compressedBytes!.byteLength,
+          course_short: data.course_short,
+          compressed: true,
+          compressedBytes,
+        }
+      : {
+          storyId,
+          data,
+          lastFetched: Date.now(),
+          lastModified,
+          size_bytes: rawLength,
+          course_short: data.course_short,
+          compressed: false,
+        };
 
     try {
       await db.put("stories", story);
@@ -250,23 +418,13 @@ export class StoryCacheDB {
   }
 
   /**
-   * Get a cached story by ID.
+   * Get a cached story by ID (transparently decompressing gzip bytes).
    */
   async getStory(storyId: number): Promise<CachedStory | undefined> {
     const db = await this.getDb();
-    const story = await db.get("stories", storyId);
-    if (!story) return undefined;
-
-    // Decompress if stored compressed
-    if (story.compressed && story.compressedBytes) {
-      const decompressed = await this.decompress(
-        story.compressedBytes,
-        true,
-      );
-      story.data = JSON.parse(decompressed);
-    }
-
-    return story;
+    const raw = await db.get("stories", storyId);
+    if (!raw) return undefined;
+    return this.hydrateStory(raw);
   }
 
   /**
@@ -275,7 +433,13 @@ export class StoryCacheDB {
    */
   async getStoryMeta(
     storyId: number,
-  ): Promise<Pick<CachedStory, "storyId" | "course_short" | "size_bytes" | "compressed"> | undefined> {
+  ): Promise<
+    | Pick<
+        CachedStory,
+        "storyId" | "course_short" | "size_bytes" | "compressed"
+      >
+    | undefined
+  > {
     const db = await this.getDb();
     const story = await db.get("stories", storyId);
     if (!story) return undefined;
@@ -296,17 +460,24 @@ export class StoryCacheDB {
   }
 
   /**
-   * List cached stories, optionally filtered by course.
+   * List cached stories (hydrated), optionally filtered by course.
    */
   async listCachedStories(courseShort?: string): Promise<CachedStory[]> {
     const db = await this.getDb();
 
-    if (courseShort) {
-      const index = db.transaction("stories").store.index("by_course");
-      return index.getAll(courseShort);
-    }
+    const rawStories = courseShort
+      ? await db
+          .transaction("stories")
+          .store.index("by_course")
+          .getAll(courseShort)
+      : await db.getAll("stories");
 
-    return db.getAll("stories");
+    const hydrated: CachedStory[] = [];
+    for (const raw of rawStories) {
+      const story = await this.hydrateStory(raw);
+      if (story) hydrated.push(story);
+    }
+    return hydrated;
   }
 
   /**
@@ -316,15 +487,12 @@ export class StoryCacheDB {
     const db = await this.getDb();
     let total = 0;
 
-    // Count stories
     const stories = await db.getAll("stories");
     total += stories.reduce((sum, s) => sum + (s.size_bytes || 0), 0);
 
-    // Count audio
     const audio = await db.getAll("audio");
     total += audio.reduce((sum, a) => sum + (a.size_bytes || 0), 0);
 
-    // Count illustrations
     const illustrations = await db.getAll("illustrations");
     total += illustrations.reduce((sum, i) => sum + (i.size_bytes || 0), 0);
 
@@ -340,7 +508,6 @@ export class StoryCacheDB {
     const cutoff = Date.now() - maxAgeMs;
     let deleted = 0;
 
-    // Prune stories
     const stories = await db.getAll("stories");
     for (const story of stories) {
       if (story.lastFetched < cutoff) {
@@ -349,7 +516,6 @@ export class StoryCacheDB {
       }
     }
 
-    // Prune audio
     const audio = await db.getAll("audio");
     for (const item of audio) {
       if (item.cachedAt < cutoff) {
@@ -358,7 +524,6 @@ export class StoryCacheDB {
       }
     }
 
-    // Prune illustrations
     const illustrations = await db.getAll("illustrations");
     for (const item of illustrations) {
       if (item.cachedAt < cutoff) {
@@ -406,20 +571,44 @@ export class StoryCacheDB {
   }
 
   /**
+   * Build candidate lookup keys for an audio URL (raw relative key and full
+   * Vercel Blob URL) so cache hits work regardless of caller URL format.
+   */
+  private getAudioKeyCandidates(url: string): string[] {
+    const candidates = [url];
+    if (url.startsWith(BLOB_PUBLIC_BASE)) {
+      candidates.push(url.slice(BLOB_PUBLIC_BASE.length));
+    } else if (
+      !url.startsWith("http://") &&
+      !url.startsWith("https://") &&
+      !url.startsWith("blob:") &&
+      !url.startsWith("/")
+    ) {
+      candidates.push(`${BLOB_PUBLIC_BASE}${url}`);
+    }
+    return candidates;
+  }
+
+  /**
    * Get cached audio by URL.
    */
   async getCachedAudio(url: string): Promise<ArrayBuffer | undefined> {
     const db = await this.getDb();
-    const audio = await db.get("audio", url);
-    return audio?.blob;
+    for (const key of this.getAudioKeyCandidates(url)) {
+      const audio = await db.get("audio", key);
+      if (audio?.blob) return audio.blob;
+    }
+    return undefined;
   }
 
   /**
-   * Delete cached audio.
+   * Delete cached audio (removing both raw and full-URL key variants if present).
    */
   async deleteAudio(url: string): Promise<void> {
     const db = await this.getDb();
-    await db.delete("audio", url);
+    for (const key of this.getAudioKeyCandidates(url)) {
+      await db.delete("audio", key);
+    }
   }
 
   /**
@@ -431,18 +620,18 @@ export class StoryCacheDB {
   }
 
   /**
-   * Collect all audio URLs that match the given set of story IDs
-   * by scanning the audio store keys.
-   * Returns URLs that were deleted.
+   * Delete all cached audio entries matching the given URLs.
    */
   async deleteAudioByUrls(urls: Set<string>): Promise<number> {
     const db = await this.getDb();
     let deleted = 0;
     for (const url of urls) {
-      const exists = await db.get("audio", url);
-      if (exists) {
-        await db.delete("audio", url);
-        deleted++;
+      for (const key of this.getAudioKeyCandidates(url)) {
+        const exists = await db.get("audio", key);
+        if (exists) {
+          await db.delete("audio", key);
+          deleted++;
+        }
       }
     }
     return deleted;
@@ -568,7 +757,9 @@ export class StoryCacheDB {
     };
 
     try {
-      return await db.add("pendingQueue", operation);
+      const id = await db.add("pendingQueue", operation);
+      notifyOfflineQueueUpdated();
+      return id;
     } catch (error) {
       if (this.isQuotaExceededError(error)) {
         return Promise.reject({
@@ -594,6 +785,7 @@ export class StoryCacheDB {
     const { value } = cursor;
     await cursor.delete();
     await tx.done;
+    notifyOfflineQueueUpdated();
     return value;
   }
 
@@ -612,6 +804,7 @@ export class StoryCacheDB {
   async flushAll(): Promise<void> {
     const db = await this.getDb();
     await db.clear("pendingQueue");
+    notifyOfflineQueueUpdated();
   }
 
   /**
@@ -620,17 +813,19 @@ export class StoryCacheDB {
   async dequeueById(id: number): Promise<void> {
     const db = await this.getDb();
     await db.delete("pendingQueue", id);
+    notifyOfflineQueueUpdated();
   }
 
   /**
    * Mark a pending operation as permanently failed (retries exhausted).
-   * We store retries = MAX_RETRIES as the sentinel value.
+   * We store retries = 99 as the sentinel value.
    */
   async markFailed(id: number): Promise<void> {
     const db = await this.getDb();
     const existing = await db.get("pendingQueue", id);
     if (existing) {
       await db.put("pendingQueue", { ...existing, retries: 99 });
+      notifyOfflineQueueUpdated();
     }
   }
 
@@ -695,30 +890,68 @@ export class StoryCacheDB {
   }
 
   /**
+   * Recomputes a course's cached story count and total byte size (stories +
+   * their cached audio) and updates or removes the `courses` store entry.
+   */
+  async syncCourseMetadata(
+    courseShort: string,
+    createIfMissing = false,
+  ): Promise<void> {
+    const db = await this.getDb();
+    const existing = await db.get("courses", courseShort);
+    const courseStories = await this.listCachedStories(courseShort);
+
+    if (courseStories.length === 0) {
+      if (existing) {
+        await db.delete("courses", courseShort);
+      }
+      return;
+    }
+
+    if (!existing && !createIfMissing) {
+      return;
+    }
+
+    let totalBytes = 0;
+    const seenAudioUrls = new Set<string>();
+    for (const story of courseStories) {
+      totalBytes += story.size_bytes || 0;
+      for (const audioUrl of extractStoryAudioUrls(story.data.elements)) {
+        if (seenAudioUrls.has(audioUrl)) continue;
+        seenAudioUrls.add(audioUrl);
+        for (const key of this.getAudioKeyCandidates(audioUrl)) {
+          const audioEntry = await db.get("audio", key);
+          if (audioEntry) {
+            totalBytes += audioEntry.size_bytes || 0;
+            break;
+          }
+        }
+      }
+    }
+
+    await this.markCourseDownloaded(
+      courseShort,
+      courseStories.length,
+      totalBytes,
+    );
+  }
+
+  /**
    * Remove a course from cache, including its stories, audio,
    * illustrations, and progress.
    */
   async removeCourse(courseShort: string): Promise<void> {
     const db = await this.getDb();
 
-    // Collect audio and illustration URLs from the course's stories,
-    // then delete them together with the stories.
     const audioUrls = new Set<string>();
     const illustrationUrls = new Set<string>();
 
-    const stories = await db.getAll("stories");
-    for (const story of stories) {
-      if (story.course_short !== courseShort) continue;
-
-      // Collect audio URLs from story elements
-      const elements = story.data.elements as unknown[];
-      for (const element of elements) {
-        const el = element as Record<string, unknown>;
-        const audio = el?.audio as { url?: string } | undefined;
-        if (audio?.url) audioUrls.add(audio.url);
+    const courseStories = await this.listCachedStories(courseShort);
+    for (const story of courseStories) {
+      for (const audioUrl of extractStoryAudioUrls(story.data.elements)) {
+        audioUrls.add(audioUrl);
       }
 
-      // Collect illustration URLs from story data
       const illus = story.data.illustrations;
       if (illus?.active) illustrationUrls.add(illus.active);
       if (illus?.gilded) illustrationUrls.add(illus.gilded);
@@ -727,21 +960,28 @@ export class StoryCacheDB {
       await db.delete("stories", story.storyId);
     }
 
-    // Delete associated audio
-    for (const url of audioUrls) {
-      const exists = await db.get("audio", url);
-      if (exists) await db.delete("audio", url);
-    }
+    await this.deleteAudioByUrls(audioUrls);
 
-    // Delete associated illustrations
     for (const url of illustrationUrls) {
       const exists = await db.get("illustrations", url);
       if (exists) await db.delete("illustrations", url);
     }
 
-    // Delete course metadata and progress
     await db.delete("courses", courseShort);
     await db.delete("progress", courseShort);
+  }
+
+  /**
+   * Clears cached offline content (`stories`, `audio`, `illustrations`,
+   * `courses`) without deleting unsynced learner progress (`pendingQueue`,
+   * `progress`).
+   */
+  async clearContentCache(): Promise<void> {
+    const db = await this.getDb();
+    await db.clear("stories");
+    await db.clear("audio");
+    await db.clear("illustrations");
+    await db.clear("courses");
   }
 
   // =========================================================================
@@ -821,7 +1061,6 @@ export class StoryCacheDB {
     const db = await this.getDb();
     let pruned = 0;
 
-    // Prune stories: oldest first
     const stories = await db.getAll("stories");
     stories.sort((a, b) => a.lastFetched - b.lastFetched);
     for (const story of stories.slice(0, batchSize)) {
@@ -829,7 +1068,6 @@ export class StoryCacheDB {
       pruned++;
     }
 
-    // Prune audio: oldest first
     const audio = await db.getAll("audio");
     audio.sort((a, b) => a.cachedAt - b.cachedAt);
     for (const item of audio.slice(0, batchSize)) {
@@ -837,7 +1075,6 @@ export class StoryCacheDB {
       pruned++;
     }
 
-    // Prune illustrations: oldest first
     const illustrations = await db.getAll("illustrations");
     illustrations.sort((a, b) => a.cachedAt - b.cachedAt);
     for (const item of illustrations.slice(0, batchSize)) {

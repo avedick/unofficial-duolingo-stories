@@ -1,40 +1,86 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
-import { getStoryCacheDB } from "../lib/offline/db";
-import type { CachedStoryData } from "../lib/offline/db";
-import { AudioCache } from "../lib/offline/audioCache";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type CachedStoryData,
+  extractStoryAudioUrls,
+  getStoryCacheDB,
+  notifyOfflineCacheUpdated,
+  OFFLINE_CACHE_EVENT,
+  resolveAudioNetworkUrl,
+} from "../lib/offline/db";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+
+function formatDownloadError(error: unknown): string {
+  if (
+    error &&
+    typeof error === "object" &&
+    "type" in error &&
+    (error as { type?: unknown }).type === "quota_exceeded"
+  ) {
+    return "Not enough storage space to download offline content.";
+  }
+  if (error instanceof DOMException || error instanceof Error) {
+    if (
+      error.name === "TimeoutError" ||
+      error.name === "AbortError" ||
+      /timed?\s*out/i.test(error.message)
+    ) {
+      return "Download timed out — check your connection.";
+    }
+    if (
+      error.name === "QuotaExceededError" ||
+      error.name === "NS_ERROR_DOM_QUOTA_REACHED"
+    ) {
+      return "Not enough storage space to download offline content.";
+    }
+    if (error.message) return error.message;
+  }
+  return "Download failed — check your connection.";
+}
 
 async function fetchWithTimeout(
   url: string,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<Response> {
-  const timeoutSignal =
-    typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(timeoutMs)
-      : undefined;
-
-  const combinedSignal =
-    signal && timeoutSignal
-      ? AbortSignal.any?.([signal, timeoutSignal]) ?? signal
-      : signal ?? timeoutSignal;
-
+  let timedOut = false;
   const controller = new AbortController();
-  const abort = () => controller.abort();
 
-  if (combinedSignal) {
-    combinedSignal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onCallerAbort = () => {
+    controller.abort();
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+    } else {
+      signal.addEventListener("abort", onCallerAbort, { once: true });
+    }
   }
 
   try {
-    const response = await fetch(url, { signal: controller.signal });
-    return response;
+    return await fetch(url, { signal: controller.signal });
+  } catch (error) {
+    if (timedOut) {
+      const timeoutErr = new Error(
+        "Download timed out — check your connection.",
+      );
+      timeoutErr.name = "TimeoutError";
+      throw timeoutErr;
+    }
+    throw error;
   } finally {
-    if (combinedSignal) {
-      combinedSignal.removeEventListener("abort", abort);
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener("abort", onCallerAbort);
     }
   }
 }
@@ -42,8 +88,13 @@ async function fetchWithTimeout(
 async function fetchStoryData(
   storyId: number,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<CachedStoryData> {
-  const res = await fetchWithTimeout(`/api/story/${storyId}`, timeoutMs);
+  const res = await fetchWithTimeout(
+    `/api/story/${storyId}`,
+    timeoutMs,
+    signal,
+  );
   if (!res.ok) {
     throw new Error(
       res.status === 404
@@ -87,35 +138,46 @@ export function DownloadButton({
 }: DownloadButtonProps) {
   const [state, setState] = useState<DownloadState>("idle");
   const [progress, setProgress] = useState(0);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const db = getStoryCacheDB();
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const checkCache = async () => {
-      try {
-        const cached = await db.getStory(storyId);
-        if (!cancelled) {
-          setState(cached ? "cached" : "idle");
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    checkCache();
-    return () => {
-      cancelled = true;
-    };
+  const checkCache = useCallback(async () => {
+    try {
+      const meta = await db.getStoryMeta(storyId);
+      setState(meta ? "cached" : "idle");
+    } catch {
+      // ignore
+    }
   }, [storyId, db]);
+
+  useEffect(() => {
+    void checkCache();
+
+    if (typeof window === "undefined") return;
+    const handleCacheUpdate = () => {
+      void checkCache();
+    };
+    window.addEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+    return () => {
+      window.removeEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+    };
+  }, [checkCache]);
 
   const handleDownload = useCallback(async () => {
     if (state === "downloading") return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const msg = "You are offline. Reconnect to download.";
+      setErrorMessage(msg);
+      setState("error");
+      onDownloadError?.(msg);
+      return;
+    }
 
     onDownloadStart?.();
+    setErrorMessage(null);
     setState("downloading");
     setProgress(0);
 
@@ -123,17 +185,15 @@ export function DownloadButton({
     abortRef.current = controller;
 
     try {
-      const data = storyData ?? (await fetchStoryData(storyId, timeoutMs));
+      await db.autoPruneIfNeeded();
 
-      const elements = data.elements as { audio?: { url: string } }[];
-      const audioUrls: string[] = [];
-      for (const el of elements) {
-        if (el.audio?.url) {
-          audioUrls.push(el.audio.url);
-        }
-      }
+      const data =
+        storyData ??
+        (await fetchStoryData(storyId, timeoutMs, controller.signal));
 
-      // Count already-cached audio to skip
+      const audioUrls = extractStoryAudioUrls(data.elements);
+
+      // Count already-cached audio to skip (resume support)
       const cachedAudioUrls = new Set<string>();
       for (const url of audioUrls) {
         const cached = await db.getCachedAudio(url);
@@ -151,45 +211,59 @@ export function DownloadButton({
       await db.saveStory(storyId, data);
       updateProgress(1);
 
-      // Download only uncached audio with timeout
-      const audioCache = new AudioCache();
-      for (const url of audioUrls) {
+      for (const rawUrl of audioUrls) {
         if (controller.signal.aborted) break;
-        if (cachedAudioUrls.has(url)) {
+        if (cachedAudioUrls.has(rawUrl)) {
           updateProgress(1);
           continue;
         }
+        const fetchUrl = resolveAudioNetworkUrl(rawUrl);
         try {
-          const response = await fetchWithTimeout(url, timeoutMs, controller.signal);
+          const response = await fetchWithTimeout(
+            fetchUrl,
+            timeoutMs,
+            controller.signal,
+          );
           if (!response.ok) {
-            console.warn(`Failed to fetch audio: ${url}`, `status ${response.status}`);
+            console.warn(
+              `Failed to fetch audio: ${fetchUrl}`,
+              `status ${response.status}`,
+            );
             updateProgress(1);
             continue;
           }
           const blob = await response.arrayBuffer();
-          const contentType = response.headers.get("content-type") || "audio/mpeg";
-          await db.cacheAudio(url, blob, contentType);
+          const contentType =
+            response.headers.get("content-type") || "audio/mpeg";
+          await db.cacheAudio(rawUrl, blob, contentType);
         } catch (error) {
           if (controller.signal.aborted) break;
-          console.error(`Failed to cache audio: ${url}`, error);
+          if (
+            (error &&
+              typeof error === "object" &&
+              "type" in error &&
+              (error as { type?: unknown }).type === "quota_exceeded") ||
+            (error instanceof Error && error.name === "TimeoutError")
+          ) {
+            throw error;
+          }
+          console.error(`Failed to cache audio: ${fetchUrl}`, error);
         }
         updateProgress(1);
       }
 
-      const totalSizeBytes =
-        JSON.stringify(data).length +
-        audioUrls.reduce((sum, url) => sum + (cachedAudioUrls.has(url) ? 0 : 10000), 0);
-      await db.markCourseDownloaded(courseShort, 1, totalSizeBytes);
+      await db.syncCourseMetadata(courseShort, true);
 
       if (!controller.signal.aborted) {
         setState("cached");
         setProgress(100);
+        notifyOfflineCacheUpdated(courseShort);
         onDownloadComplete?.();
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        const message =
-          error instanceof Error ? error.message : "Download failed";
+        const message = formatDownloadError(error);
+        setErrorMessage(message);
         setState("error");
         onDownloadError?.(message);
       }
@@ -212,15 +286,24 @@ export function DownloadButton({
     setIsRemoving(true);
     try {
       await db.deleteStory(storyId);
+      await db.syncCourseMetadata(courseShort, false);
       setState("idle");
+      setErrorMessage(null);
       setProgress(0);
+      notifyOfflineCacheUpdated(courseShort);
       onRemove?.();
     } catch {
       // ignore
     } finally {
       setIsRemoving(false);
     }
-  }, [storyId, db, onRemove]);
+  }, [storyId, courseShort, db, onRemove]);
+
+  const handleDismissError = useCallback(() => {
+    setErrorMessage(null);
+    setState("idle");
+    setProgress(0);
+  }, []);
 
   const handleCancel = useCallback(() => {
     abortRef.current?.abort();
@@ -258,7 +341,14 @@ export function DownloadButton({
   if (state === "downloading") {
     return (
       <div className="flex items-center gap-2">
-        <div className="h-2 w-16 overflow-hidden rounded-full bg-gray-200">
+        <div
+          role="progressbar"
+          aria-valuenow={progress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="Story download progress"
+          className="h-2 w-16 overflow-hidden rounded-full bg-gray-200"
+        >
           <div
             className="h-full rounded-full bg-blue-500 transition-all duration-300"
             style={{ width: `${progress}%` }}
@@ -281,23 +371,33 @@ export function DownloadButton({
 
   if (state === "error") {
     return (
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={handleDownload}
-          aria-label="Retry download"
-          className="flex items-center gap-1 rounded-full border border-red-400 px-2.5 py-1 text-[calc(12/16*1rem)] font-semibold text-red-600 transition-colors hover:bg-red-50"
-        >
-          Retry
-        </button>
-        <button
-          type="button"
-          onClick={handleRemove}
-          aria-label="Dismiss error"
-          className="text-[calc(11/16*1rem)] text-[var(--text-color-dim)] hover:underline"
-        >
-          Dismiss
-        </button>
+      <div className="flex flex-col items-center gap-1">
+        {errorMessage && (
+          <span
+            role="alert"
+            className="max-w-[160px] text-center text-[calc(11/16*1rem)] leading-tight text-red-600"
+          >
+            {errorMessage}
+          </span>
+        )}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownload}
+            aria-label="Retry download"
+            className="flex items-center gap-1 rounded-full border border-red-400 px-2.5 py-1 text-[calc(12/16*1rem)] font-semibold text-red-600 transition-colors hover:bg-red-50"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={handleDismissError}
+            aria-label="Dismiss error"
+            className="text-[calc(11/16*1rem)] text-[var(--text-color-dim)] hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
       </div>
     );
   }
@@ -340,6 +440,7 @@ export function DownloadButton({
 
 export function DownloadCourseButton({
   courseShort,
+  storyIds,
   storyCount,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   onDownloadStart,
@@ -347,6 +448,8 @@ export function DownloadCourseButton({
   onDownloadError,
 }: {
   courseShort: string;
+  /** Explicit list of legacy story IDs belonging to this course. */
+  storyIds?: number[];
   storyCount?: number;
   /** Timeout in milliseconds per individual fetch request (default 30s). */
   timeoutMs?: number;
@@ -358,108 +461,156 @@ export function DownloadCourseButton({
     "idle" | "downloading" | "cached" | "error"
   >("idle");
   const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const db = getStoryCacheDB();
 
   const checkCache = useCallback(async () => {
     try {
       const course = await db.getCourse(courseShort);
-      setState(course ? "cached" : "idle");
+      if (!course) {
+        setState("idle");
+        return;
+      }
+      if (
+        storyIds &&
+        storyIds.length > 0 &&
+        course.storyCount < storyIds.length
+      ) {
+        setState("idle");
+        return;
+      }
+      setState("cached");
     } catch {
       // ignore
     }
-  }, [courseShort, db]);
+  }, [courseShort, storyIds, db]);
 
   useEffect(() => {
-    checkCache();
+    void checkCache();
+
+    if (typeof window === "undefined") return;
+    const handleCacheUpdate = () => {
+      void checkCache();
+    };
+    window.addEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+    return () => {
+      window.removeEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+    };
   }, [checkCache]);
 
   const handleDownload = useCallback(async () => {
     if (state === "downloading") return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const msg = "You are offline. Reconnect to download course.";
+      setErrorMessage(msg);
+      setState("error");
+      onDownloadError?.(msg);
+      return;
+    }
 
     onDownloadStart?.();
+    setErrorMessage(null);
     setState("downloading");
 
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const cachedStories = await db.listCachedStories(courseShort);
-      const storiesToDownload = cachedStories;
-      const total = storiesToDownload.length || 1;
-      let downloaded = 0;
+      await db.autoPruneIfNeeded();
 
-      // Calculate total work: story save + audio downloads for each story
-      let totalWork = 0;
-      for (const story of storiesToDownload) {
-        totalWork += 1; // story save
-        const elements = story.data.elements as { audio?: { url: string } }[];
-        for (const el of elements) {
-          if (el.audio?.url) {
-            const cached = await db.getCachedAudio(el.audio.url);
-            if (!cached) totalWork += 1;
-          }
-        }
-      }
-      totalWork = Math.max(totalWork, 1);
+      const existingStories = await db.listCachedStories(courseShort);
+      const existingById = new Map(
+        existingStories.map((story) => [story.storyId, story.data]),
+      );
 
+      const targetIds = Array.from(
+        new Set([
+          ...(storyIds ?? []),
+          ...existingStories.map((story) => story.storyId),
+        ]),
+      );
+
+      let totalWork = Math.max(targetIds.length, 1);
+      let completedWork = 0;
       setProgress({ current: 0, total: totalWork });
 
-      for (const story of storiesToDownload) {
+      for (const id of targetIds) {
         if (controller.signal.aborted) break;
 
-        const already = await db.getStory(story.storyId);
-        if (!already) {
-          await db.saveStory(story.storyId, story.data);
+        let data = existingById.get(id);
+        if (!data) {
+          data = await fetchStoryData(id, timeoutMs, controller.signal);
+          await db.saveStory(id, data);
         }
-        downloaded++;
-        setProgress({ current: downloaded, total: totalWork });
 
-        // Download audio with resume (skip already-cached)
-        const elements = story.data.elements as { audio?: { url: string } }[];
-        for (const el of elements) {
+        const audioUrls = extractStoryAudioUrls(data.elements);
+        if (audioUrls.length > 0) {
+          totalWork += audioUrls.length;
+        }
+
+        completedWork += 1;
+        setProgress({ current: completedWork, total: totalWork });
+
+        for (const rawUrl of audioUrls) {
           if (controller.signal.aborted) break;
-          if (!el.audio?.url) continue;
 
-          const cached = await db.getCachedAudio(el.audio.url);
+          const cached = await db.getCachedAudio(rawUrl);
           if (cached) {
-            downloaded++;
-            setProgress({ current: downloaded, total: totalWork });
+            completedWork += 1;
+            setProgress({ current: completedWork, total: totalWork });
             continue;
           }
 
+          const fetchUrl = resolveAudioNetworkUrl(rawUrl);
           try {
-            const response = await fetchWithTimeout(el.audio.url, timeoutMs, controller.signal);
+            const response = await fetchWithTimeout(
+              fetchUrl,
+              timeoutMs,
+              controller.signal,
+            );
             if (!response.ok) {
               console.warn(
-                `Failed to fetch audio: ${el.audio.url}`,
+                `Failed to fetch audio: ${fetchUrl}`,
                 `status ${response.status}`,
               );
             } else {
               const blob = await response.arrayBuffer();
               const contentType =
                 response.headers.get("content-type") || "audio/mpeg";
-              await db.cacheAudio(el.audio.url, blob, contentType);
+              await db.cacheAudio(rawUrl, blob, contentType);
             }
           } catch (error) {
             if (controller.signal.aborted) break;
-            console.error(`Failed to cache audio: ${el.audio.url}`, error);
+            if (
+              (error &&
+                typeof error === "object" &&
+                "type" in error &&
+                (error as { type?: unknown }).type === "quota_exceeded") ||
+              (error instanceof Error && error.name === "TimeoutError")
+            ) {
+              throw error;
+            }
+            console.error(`Failed to cache audio: ${fetchUrl}`, error);
           }
-          downloaded++;
-          setProgress({ current: downloaded, total: totalWork });
+
+          completedWork += 1;
+          setProgress({ current: completedWork, total: totalWork });
         }
       }
 
       if (!controller.signal.aborted) {
+        await db.syncCourseMetadata(courseShort, true);
         setState("cached");
+        notifyOfflineCacheUpdated(courseShort);
         onDownloadComplete?.();
       }
     } catch (error) {
       if (!controller.signal.aborted) {
+        const message = formatDownloadError(error);
+        setErrorMessage(message);
         setState("error");
-        onDownloadError?.(
-          error instanceof Error ? error.message : "Download failed",
-        );
+        onDownloadError?.(message);
       }
     } finally {
       abortRef.current = null;
@@ -467,6 +618,7 @@ export function DownloadCourseButton({
   }, [
     state,
     courseShort,
+    storyIds,
     timeoutMs,
     db,
     onDownloadStart,
@@ -478,11 +630,19 @@ export function DownloadCourseButton({
     try {
       await db.removeCourse(courseShort);
       setState("idle");
+      setErrorMessage(null);
       setProgress({ current: 0, total: 0 });
+      notifyOfflineCacheUpdated(courseShort);
     } catch {
       // ignore
     }
   }, [courseShort, db]);
+
+  const handleCancel = useCallback(() => {
+    abortRef.current?.abort();
+    setState("idle");
+    setProgress({ current: 0, total: 0 });
+  }, []);
 
   if (state === "cached") {
     return (
@@ -511,19 +671,72 @@ export function DownloadCourseButton({
   }
 
   if (state === "downloading") {
+    const pct =
+      progress.total > 0
+        ? Math.round((progress.current / progress.total) * 100)
+        : 0;
     return (
       <div className="flex items-center gap-2">
-        <div className="h-2 w-24 overflow-hidden rounded-full bg-gray-200">
+        <div
+          role="progressbar"
+          aria-valuenow={pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="Course download progress"
+          className="h-2 w-24 overflow-hidden rounded-full bg-gray-200"
+        >
           <div
             className="h-full rounded-full bg-blue-500 transition-all duration-300"
-            style={{
-              width: `${progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0}%`,
-            }}
+            style={{ width: `${pct}%` }}
           />
         </div>
         <span className="text-[calc(11/16*1rem)] text-[var(--text-color-dim)]">
           {progress.current}/{progress.total}
         </span>
+        <button
+          type="button"
+          onClick={handleCancel}
+          aria-label="Cancel course download"
+          className="text-[calc(11/16*1rem)] text-red-500 hover:underline"
+        >
+          Cancel
+        </button>
+      </div>
+    );
+  }
+
+  if (state === "error") {
+    return (
+      <div className="flex flex-col items-end gap-1">
+        {errorMessage && (
+          <span
+            role="alert"
+            className="text-right text-[calc(12/16*1rem)] text-red-600"
+          >
+            {errorMessage}
+          </span>
+        )}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownload}
+            aria-label="Retry course download"
+            className="flex items-center gap-1 rounded-full border border-red-400 px-3 py-1.5 text-[calc(13/16*1rem)] font-semibold text-red-600 transition-colors hover:bg-red-50"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setErrorMessage(null);
+              setState("idle");
+            }}
+            aria-label="Dismiss course download error"
+            className="text-[calc(12/16*1rem)] text-[var(--text-color-dim)] hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
       </div>
     );
   }

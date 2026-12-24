@@ -1,29 +1,17 @@
-import { getStoryCacheDB } from "./db";
-import { useState, useCallback } from "react";
+import { useCallback, useState } from "react";
+import {
+  BLOB_PUBLIC_BASE,
+  extractStoryAudioUrls,
+  getStoryCacheDB,
+  resolveAudioNetworkUrl,
+} from "./db";
+
+export { BLOB_PUBLIC_BASE, extractStoryAudioUrls, resolveAudioNetworkUrl };
 
 /**
  * Maximum concurrent downloads for audio.
  */
 const MAX_CONCURRENT_DOWNLOADS = 3;
-
-/**
- * Extract audio URLs from story elements (the raw JSON structure
- * returned by Convex). Each element may have `audio.url`.
- */
-function extractAudioUrls(elements: unknown[]): string[] {
-  const urls = new Set<string>();
-
-  for (const element of elements) {
-    if (!element || typeof element !== "object") continue;
-    const el = element as Record<string, unknown>;
-    const audio = el.audio as { url?: string } | undefined;
-    if (audio && typeof audio.url === "string" && audio.url.length > 0) {
-      urls.add(audio.url);
-    }
-  }
-
-  return Array.from(urls);
-}
 
 /**
  * Audio cache manager for web (IndexedDB backend).
@@ -37,9 +25,8 @@ export class AudioCache {
    * Respects MAX_CONCURRENT_DOWNLOADS limit.
    */
   async prefetchStoryAudio(elements: unknown[]): Promise<void> {
-    const urls = extractAudioUrls(elements);
+    const urls = extractStoryAudioUrls(elements);
 
-    // Download in batches of MAX_CONCURRENT_DOWNLOADS
     for (let i = 0; i < urls.length; i += MAX_CONCURRENT_DOWNLOADS) {
       const batch = urls.slice(i, i + MAX_CONCURRENT_DOWNLOADS);
       await Promise.allSettled(batch.map((url) => this.downloadAudio(url)));
@@ -47,22 +34,24 @@ export class AudioCache {
   }
 
   /**
-   * Download a single audio file and cache it.
+   * Download a single audio file and cache it under its original key.
    * Skips if already cached.
    */
   private async downloadAudio(url: string): Promise<void> {
-    // Avoid downloading if already cached
     const cached = await this.db.getCachedAudio(url);
     if (cached) return;
 
+    const fetchUrl =
+      typeof window !== "undefined" ? resolveAudioNetworkUrl(url) : url;
+
     try {
-      const response = await fetch(url);
+      const response = await fetch(fetchUrl);
       if (!response.ok) {
         console.warn(
-          `Failed to fetch audio: ${url}`,
+          `Failed to fetch audio: ${fetchUrl}`,
           `status ${response.status}`,
         );
-        return; // Don't cache failed responses
+        return;
       }
 
       const blob = await response.arrayBuffer();
@@ -70,8 +59,7 @@ export class AudioCache {
 
       await this.db.cacheAudio(url, blob, contentType);
     } catch (error) {
-      // Network errors, aborted fetches — don't cache partial data
-      console.error(`Failed to cache audio: ${url}`, error);
+      console.error(`Failed to cache audio: ${fetchUrl}`, error);
     }
   }
 
@@ -80,7 +68,6 @@ export class AudioCache {
    * Returns null if not cached.
    */
   async getCachedAudioUrl(url: string): Promise<string | null> {
-    // Check if we already created a blob URL for this
     if (this.blobUrls.has(url)) {
       return this.blobUrls.get(url) || null;
     }
@@ -102,7 +89,7 @@ export class AudioCache {
     elements: unknown[],
   ): Promise<Map<string, string | null>> {
     const result = new Map<string, string | null>();
-    const urls = extractAudioUrls(elements);
+    const urls = extractStoryAudioUrls(elements);
 
     for (const url of urls) {
       const cachedUrl = await this.getCachedAudioUrl(url);
@@ -157,7 +144,6 @@ export function resetAudioCache(): void {
 /**
  * Resolve an audio URL to a cached blob URL if available.
  * Returns the blob URL if cached, otherwise null.
- * This is a standalone helper that can be used outside of React.
  */
 export async function resolveOfflineAudioUrl(
   url: string,
@@ -175,9 +161,6 @@ export function useAudioCache() {
     new Map(),
   );
 
-  /**
-   * Get cached audio URL for a story element.
-   */
   const getCachedUrl = async (url: string): Promise<string | null> => {
     const result = await audioCache.getCachedAudioUrl(url);
     if (result) {
@@ -186,9 +169,6 @@ export function useAudioCache() {
     return result;
   };
 
-  /**
-   * Get all cached audio URLs for story elements.
-   */
   const getStoryAudio = async (
     elements: unknown[],
   ): Promise<Map<string, string | null>> => {
@@ -197,9 +177,6 @@ export function useAudioCache() {
     return urls;
   };
 
-  /**
-   * Clean up blob URLs on unmount.
-   */
   const cleanup = useCallback(() => {
     audioCache.cleanup();
     setCachedUrls(new Map());

@@ -1,35 +1,20 @@
-import type { PendingOperation } from "./db";
-import { getStoryCacheDB } from "./db";
+import {
+  getStoryCacheDB,
+  notifyOfflineQueueUpdated,
+  OFFLINE_QUEUE_CHANNEL,
+  OFFLINE_QUEUE_EVENT,
+  type PendingOperation,
+} from "./db";
+
+export {
+  notifyOfflineQueueUpdated,
+  OFFLINE_QUEUE_CHANNEL,
+  OFFLINE_QUEUE_EVENT,
+};
 
 const MAX_RETRIES = 5;
 const INITIAL_BACKOFF_MS = 1_000;
 const BACKOFF_MULTIPLIER = 2;
-
-export const OFFLINE_QUEUE_EVENT = "duostories:offline-queue-updated";
-export const OFFLINE_QUEUE_CHANNEL = "duostories-offline-queue";
-
-/**
- * Notify same-tab listeners and sibling tabs that the offline pending queue
- * or local sync state has changed.
- */
-export function notifyOfflineQueueUpdated(): void {
-  if (typeof window !== "undefined") {
-    try {
-      window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_EVENT));
-    } catch {
-      // Ignore in restricted environments
-    }
-  }
-  if (typeof BroadcastChannel !== "undefined") {
-    try {
-      const channel = new BroadcastChannel(OFFLINE_QUEUE_CHANNEL);
-      channel.postMessage({ type: OFFLINE_QUEUE_EVENT });
-      channel.close();
-    } catch {
-      // Ignore if BroadcastChannel is unavailable
-    }
-  }
-}
 
 /**
  * Process a single pending operation: call the Convex mutation and remove

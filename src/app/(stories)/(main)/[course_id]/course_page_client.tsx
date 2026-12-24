@@ -1,20 +1,21 @@
 "use client";
 
-import React from "react";
 import { api } from "@convex/_generated/api";
 import { Preloaded, usePreloadedQuery, useQuery } from "convex/react";
-import Header from "../header";
-import StoryButton from "./story_button";
-import get_localisation_func from "@/lib/get_localisation_func";
+import Link from "next/link";
+import React from "react";
 import ContributorList, {
   ContributorAvatar,
 } from "@/components/ContributorList";
-import Switch from "@/components/ui/switch";
-import { hasNoAudioCourseTag } from "@/lib/course-tags";
-import CourseInterestCard from "./course_interest_card";
-import Link from "next/link";
-import { authClient } from "@/lib/auth-client";
 import { DownloadCourseButton } from "@/components/DownloadButton";
+import Switch from "@/components/ui/switch";
+import { authClient } from "@/lib/auth-client";
+import { hasNoAudioCourseTag } from "@/lib/course-tags";
+import get_localisation_func from "@/lib/get_localisation_func";
+import { useProgressCache } from "@/lib/offline/useOfflineCache";
+import Header from "../header";
+import CourseInterestCard from "./course_interest_card";
+import StoryButton from "./story_button";
 
 function SetTitle({ children }: { children: React.ReactNode }) {
   return (
@@ -257,15 +258,38 @@ export default function CoursePageClient({
     [localizationMap],
   );
 
+  const [isOnline, setIsOnline] = React.useState(true);
+  React.useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    setIsOnline(navigator.onLine);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
   const doneStoryIds = useQuery(
     api.storyDone.getDoneStoryIdsForCurrentUserInCourse,
-    { courseShort: course_id },
+    isOnline ? { courseShort: course_id } : "skip",
+  );
+  const serverDoneSet = React.useMemo(
+    () => (doneStoryIds ? new Set<number>(doneStoryIds) : undefined),
+    [doneStoryIds],
+  );
+  const { doneIds: mergedDoneIds } = useProgressCache(
+    course_id,
+    serverDoneSet,
+    isOnline,
   );
   const doneMap = React.useMemo(() => {
     const done: Record<number, boolean> = {};
-    for (const storyId of doneStoryIds ?? []) done[storyId] = true;
+    for (const storyId of mergedDoneIds) done[storyId] = true;
     return done;
-  }, [doneStoryIds]);
+  }, [mergedDoneIds]);
 
   const storiesBySet = React.useMemo(() => {
     if (!course) return [];
@@ -324,8 +348,8 @@ export default function CoursePageClient({
           inviteTemplate={localizationMap.course_page_contributors_invite}
         />
         {showNoNativeWarning ? <NoNativeWarning /> : null}
-        {!noAudioCourse ? (
-          <div className="mx-auto mb-6 flex w-full max-w-[720px] flex-col gap-3">
+        <div className="mx-auto mb-6 flex w-full max-w-[720px] flex-col gap-3">
+          {!noAudioCourse ? (
             <div
               className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--overview-hr)] px-4 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--overview-hr)]"
               role="button"
@@ -353,20 +377,21 @@ export default function CoursePageClient({
                 <Switch checked={listeningMode} onClick={toggleListeningMode} />
               </div>
             </div>
-            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--overview-hr)] px-4 py-3">
-              <div>
-                <div className="font-bold">Offline access</div>
-                <div className="text-[calc(13/16*1rem)] text-[var(--text-color-dim)]">
-                  Download all stories for offline reading.
-                </div>
+          ) : null}
+          <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--overview-hr)] px-4 py-3">
+            <div>
+              <div className="font-bold">Offline access</div>
+              <div className="text-[calc(13/16*1rem)] text-[var(--text-color-dim)]">
+                Download all stories for offline reading.
               </div>
-              <DownloadCourseButton
-                courseShort={course_id}
-                storyCount={course.stories.length}
-              />
             </div>
+            <DownloadCourseButton
+              courseShort={course_id}
+              storyIds={course.stories.map((s) => s.id)}
+              storyCount={course.stories.length}
+            />
           </div>
-        ) : null}
+        </div>
         {course.about ? <About about={course.about} /> : null}
         {isAdmin && course.stories.length > 0 ? (
           <div className="mx-auto mb-8 max-w-[720px] rounded-xl border border-[var(--overview-hr)] px-5 py-4">
