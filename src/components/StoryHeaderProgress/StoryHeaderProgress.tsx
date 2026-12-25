@@ -1,6 +1,7 @@
 "use client";
-import React from "react";
 import Link from "next/link";
+import React from "react";
+import { OfflineIndicator } from "@/lib/offline/OfflineIndicator";
 import ProgressBar from "../ProgressBar";
 import VisuallyHidden from "../VisuallyHidden";
 
@@ -16,6 +17,7 @@ interface StoryHeaderProgressProps {
   progress?: number;
   length?: number;
   editHref?: string;
+  showOfflineIndicator?: boolean;
 }
 
 function PencilIcon() {
@@ -51,8 +53,14 @@ function StoryHeaderProgress({
   progress,
   length,
   editHref,
+  showOfflineIndicator = false,
 }: StoryHeaderProgressProps) {
-  const courseHref = (setId ?? 0) > 0 ? `/${course}#${setId}` : `/${course}`;
+  const courseHref = course
+    ? (setId ?? 0) > 0
+      ? `/${course}#${setId}`
+      : `/${course}`
+    : "/";
+  const hasProgressBar = progress !== undefined && length !== undefined;
 
   return (
     <div
@@ -68,9 +76,18 @@ function StoryHeaderProgress({
         >
           <VisuallyHidden>Back to Course Page</VisuallyHidden>
         </Link>
-        {progress !== undefined && length !== undefined && (
-          <ProgressBar progress={progress} length={length} />
-        )}
+        {hasProgressBar && <ProgressBar progress={progress} length={length} />}
+        {showOfflineIndicator ? (
+          <React.Suspense fallback={null}>
+            <OfflineIndicator
+              className={
+                hasProgressBar
+                  ? "shrink-0 print:hidden"
+                  : "ml-auto shrink-0 print:hidden"
+              }
+            />
+          </React.Suspense>
+        ) : null}
         {editHref ? (
           <Link
             href={editHref}

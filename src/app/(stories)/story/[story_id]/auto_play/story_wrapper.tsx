@@ -1,9 +1,10 @@
 "use client";
-import React from "react";
-import Link from "next/link";
-import StoryAutoPlay from "@/components/StoryAutoPlay";
-import { useQuery } from "convex/react";
 import { api } from "@convex/_generated/api";
+import { useQuery } from "convex/react";
+import Link from "next/link";
+import React from "react";
+import StoryAutoPlay from "@/components/StoryAutoPlay";
+import StoryHeaderProgress from "@/components/StoryHeaderProgress";
 import { hasNoAudioCourseTag } from "@/lib/course-tags";
 import { getStoryCacheDB } from "@/lib/offline/db";
 
@@ -74,18 +75,23 @@ export default function StoryWrapper({ storyId }: { storyId: number }) {
   if (story === undefined) {
     if (!isOnline && cacheChecked) {
       return (
-        <div className="mx-auto max-w-[520px] p-6 text-center">
-          <p className="mb-3 font-bold">This story is not available offline.</p>
-          <p className="mb-4 text-sm text-[var(--text-color-dim)]">
-            Download the story while online to listen to it without an internet
-            connection.
-          </p>
-          <Link
-            href="/downloads"
-            className="font-semibold underline underline-offset-2"
-          >
-            Go to Downloads
-          </Link>
+        <div className="min-h-screen pt-[126px] max-[500px]:pt-[72px]">
+          <StoryHeaderProgress course="" showOfflineIndicator />
+          <div className="mx-auto max-w-[520px] p-6 text-center">
+            <p className="mb-3 font-bold">
+              This story is not available offline.
+            </p>
+            <p className="mb-4 text-sm text-[var(--text-color-dim)]">
+              Download the story while online to listen to it without an
+              internet connection.
+            </p>
+            <Link
+              href="/downloads"
+              className="font-semibold underline underline-offset-2"
+            >
+              Go to Downloads
+            </Link>
+          </div>
         </div>
       );
     }

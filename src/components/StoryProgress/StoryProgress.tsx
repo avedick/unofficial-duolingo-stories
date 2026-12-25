@@ -1,31 +1,31 @@
-import React from "react";
 import { AnimatePresence } from "framer-motion";
-import StoryChallengeMultipleChoice from "../StoryChallengeMultipleChoice";
-import StoryChallengeContinuation from "../StoryChallengeContinuation";
-import StoryChallengeMatch from "../StoryChallengeMatch";
-import StoryChallengeArrange from "../StoryChallengeArrange";
-import StoryChallengePointToPhrase from "../StoryChallengePointToPhrase";
-import StoryChallengeSelectPhrases from "../StoryChallengeSelectPhrases";
-import FadeGlideIn from "../FadeGlideIn";
-import StoryTextLine from "../StoryTextLine";
-import StoryHeader from "../StoryHeader";
-import StoryHeaderProgress from "../StoryHeaderProgress";
-import StoryFooter from "../StoryFooter";
-import StoryFeedback from "../StoryFeedback/StoryFeedback";
-import StoryFinishedScreen from "../StoryFinishedScreen";
-import StoryTitlePage from "../StoryTitlePage";
-import { playSoundEffect } from "@/lib/sound-effects";
-import { getFeedbackLineIndex } from "@/components/StoryFeedback/feedbackContext";
-import { getParts } from "@/components/StoryProgress/parts";
+import React from "react";
+import { StoryData } from "@/app/(stories)/story/[story_id]/getStory";
+import type { StoryCrossLinksData } from "@/app/(stories)/story/[story_id]/getStoryCrossLinks";
 import {
   StoryElement,
   StoryElementHeader,
   StoryElementLine,
 } from "@/components/editor/story/syntax_parser_types";
-import { StoryData } from "@/app/(stories)/story/[story_id]/getStory";
-import type { StoryCrossLinksData } from "@/app/(stories)/story/[story_id]/getStoryCrossLinks";
+import { getFeedbackLineIndex } from "@/components/StoryFeedback/feedbackContext";
+import { getParts } from "@/components/StoryProgress/parts";
 import { isTypingTarget } from "@/lib/is-typing-target";
+import { playSoundEffect } from "@/lib/sound-effects";
 import { cn } from "@/lib/utils";
+import FadeGlideIn from "../FadeGlideIn";
+import StoryChallengeArrange from "../StoryChallengeArrange";
+import StoryChallengeContinuation from "../StoryChallengeContinuation";
+import StoryChallengeMatch from "../StoryChallengeMatch";
+import StoryChallengeMultipleChoice from "../StoryChallengeMultipleChoice";
+import StoryChallengePointToPhrase from "../StoryChallengePointToPhrase";
+import StoryChallengeSelectPhrases from "../StoryChallengeSelectPhrases";
+import StoryFeedback from "../StoryFeedback/StoryFeedback";
+import StoryFinishedScreen from "../StoryFinishedScreen";
+import StoryFooter from "../StoryFooter";
+import StoryHeader from "../StoryHeader";
+import StoryHeaderProgress from "../StoryHeaderProgress";
+import StoryTextLine from "../StoryTextLine";
+import StoryTitlePage from "../StoryTitlePage";
 
 function getComponent(parts: StoryElement[]) {
   const last_part = parts[parts.length - 1];
@@ -654,6 +654,7 @@ function StoryProgress({
               progress={visibleStoryProgress}
               length={storyProgress === -1 ? undefined : visibleStoryLength}
               editHref={editHref}
+              showOfflineIndicator
             />
           </div>
         ) : null}

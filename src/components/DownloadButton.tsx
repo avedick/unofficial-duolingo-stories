@@ -3,111 +3,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type CachedStoryData,
-  extractStoryAudioUrls,
   getStoryCacheDB,
   notifyOfflineCacheUpdated,
   OFFLINE_CACHE_EVENT,
-  resolveAudioNetworkUrl,
 } from "../lib/offline/db";
-
-const DEFAULT_TIMEOUT_MS = 30_000;
-
-function formatDownloadError(error: unknown): string {
-  if (
-    error &&
-    typeof error === "object" &&
-    "type" in error &&
-    (error as { type?: unknown }).type === "quota_exceeded"
-  ) {
-    return "Not enough storage space to download offline content.";
-  }
-  if (error instanceof DOMException || error instanceof Error) {
-    if (
-      error.name === "TimeoutError" ||
-      error.name === "AbortError" ||
-      /timed?\s*out/i.test(error.message)
-    ) {
-      return "Download timed out — check your connection.";
-    }
-    if (
-      error.name === "QuotaExceededError" ||
-      error.name === "NS_ERROR_DOM_QUOTA_REACHED"
-    ) {
-      return "Not enough storage space to download offline content.";
-    }
-    if (error.message) return error.message;
-  }
-  return "Download failed — check your connection.";
-}
-
-async function fetchWithTimeout(
-  url: string,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<Response> {
-  let timedOut = false;
-  const controller = new AbortController();
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  const onCallerAbort = () => {
-    controller.abort();
-  };
-
-  if (signal) {
-    if (signal.aborted) {
-      clearTimeout(timer);
-      controller.abort();
-    } else {
-      signal.addEventListener("abort", onCallerAbort, { once: true });
-    }
-  }
-
-  try {
-    return await fetch(url, { signal: controller.signal });
-  } catch (error) {
-    if (timedOut) {
-      const timeoutErr = new Error(
-        "Download timed out — check your connection.",
-      );
-      timeoutErr.name = "TimeoutError";
-      throw timeoutErr;
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    if (signal) {
-      signal.removeEventListener("abort", onCallerAbort);
-    }
-  }
-}
-
-async function fetchStoryData(
-  storyId: number,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS,
-  signal?: AbortSignal,
-): Promise<CachedStoryData> {
-  const res = await fetchWithTimeout(
-    `/api/story/${storyId}`,
-    timeoutMs,
-    signal,
-  );
-  if (!res.ok) {
-    throw new Error(
-      res.status === 404
-        ? `Story ${storyId} not found`
-        : `Failed to fetch story data (status ${res.status})`,
-    );
-  }
-  const data = await res.json();
-  if (!data?.elements) {
-    throw new Error("Invalid story data received");
-  }
-  return data as CachedStoryData;
-}
+import {
+  DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  downloadCourseForOffline,
+  downloadStoryForOffline,
+  formatDownloadError,
+  removeCachedStoryPage,
+} from "../lib/offline/downloadManager";
 
 type DownloadState = "idle" | "downloading" | "cached" | "error";
 
@@ -130,7 +36,7 @@ export function DownloadButton({
   storyData,
   courseShort,
   estimatedSize,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  timeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
   onDownloadStart,
   onDownloadComplete,
   onDownloadError,
@@ -146,8 +52,10 @@ export function DownloadButton({
 
   const checkCache = useCallback(async () => {
     try {
-      const meta = await db.getStoryMeta(storyId);
-      setState(meta ? "cached" : "idle");
+      const fullyCached = await db.isStoryFullyCached(storyId);
+      setState((prev) =>
+        prev === "downloading" ? prev : fullyCached ? "cached" : "idle",
+      );
     } catch {
       // ignore
     }
@@ -185,74 +93,15 @@ export function DownloadButton({
     abortRef.current = controller;
 
     try {
-      await db.autoPruneIfNeeded();
-
-      const data =
-        storyData ??
-        (await fetchStoryData(storyId, timeoutMs, controller.signal));
-
-      const audioUrls = extractStoryAudioUrls(data.elements);
-
-      // Count already-cached audio to skip (resume support)
-      const cachedAudioUrls = new Set<string>();
-      for (const url of audioUrls) {
-        const cached = await db.getCachedAudio(url);
-        if (cached) cachedAudioUrls.add(url);
-      }
-
-      const total = audioUrls.length + 1;
-      let done = 0;
-
-      const updateProgress = (increment: number) => {
-        done += increment;
-        setProgress(Math.round((done / total) * 100));
-      };
-
-      await db.saveStory(storyId, data);
-      updateProgress(1);
-
-      for (const rawUrl of audioUrls) {
-        if (controller.signal.aborted) break;
-        if (cachedAudioUrls.has(rawUrl)) {
-          updateProgress(1);
-          continue;
-        }
-        const fetchUrl = resolveAudioNetworkUrl(rawUrl);
-        try {
-          const response = await fetchWithTimeout(
-            fetchUrl,
-            timeoutMs,
-            controller.signal,
-          );
-          if (!response.ok) {
-            console.warn(
-              `Failed to fetch audio: ${fetchUrl}`,
-              `status ${response.status}`,
-            );
-            updateProgress(1);
-            continue;
-          }
-          const blob = await response.arrayBuffer();
-          const contentType =
-            response.headers.get("content-type") || "audio/mpeg";
-          await db.cacheAudio(rawUrl, blob, contentType);
-        } catch (error) {
-          if (controller.signal.aborted) break;
-          if (
-            (error &&
-              typeof error === "object" &&
-              "type" in error &&
-              (error as { type?: unknown }).type === "quota_exceeded") ||
-            (error instanceof Error && error.name === "TimeoutError")
-          ) {
-            throw error;
-          }
-          console.error(`Failed to cache audio: ${fetchUrl}`, error);
-        }
-        updateProgress(1);
-      }
-
-      await db.syncCourseMetadata(courseShort, true);
+      await downloadStoryForOffline({
+        db,
+        storyId,
+        courseShort,
+        storyData,
+        timeoutMs,
+        signal: controller.signal,
+        onProgress: setProgress,
+      });
 
       if (!controller.signal.aborted) {
         setState("cached");
@@ -286,6 +135,7 @@ export function DownloadButton({
     setIsRemoving(true);
     try {
       await db.deleteStory(storyId);
+      await removeCachedStoryPage(storyId);
       await db.syncCourseMetadata(courseShort, false);
       setState("idle");
       setErrorMessage(null);
@@ -442,7 +292,7 @@ export function DownloadCourseButton({
   courseShort,
   storyIds,
   storyCount,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  timeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
   onDownloadStart,
   onDownloadComplete,
   onDownloadError,
@@ -469,7 +319,7 @@ export function DownloadCourseButton({
     try {
       const course = await db.getCourse(courseShort);
       if (!course) {
-        setState("idle");
+        setState((prev) => (prev === "downloading" ? prev : "idle"));
         return;
       }
       if (
@@ -477,10 +327,18 @@ export function DownloadCourseButton({
         storyIds.length > 0 &&
         course.storyCount < storyIds.length
       ) {
-        setState("idle");
+        setState((prev) => (prev === "downloading" ? prev : "idle"));
         return;
       }
-      setState("cached");
+      if (storyIds && storyIds.length > 0) {
+        for (const id of storyIds) {
+          if (!(await db.isStoryFullyCached(id))) {
+            setState((prev) => (prev === "downloading" ? prev : "idle"));
+            return;
+          }
+        }
+      }
+      setState((prev) => (prev === "downloading" ? prev : "cached"));
     } catch {
       // ignore
     }
@@ -517,90 +375,18 @@ export function DownloadCourseButton({
     abortRef.current = controller;
 
     try {
-      await db.autoPruneIfNeeded();
-
-      const existingStories = await db.listCachedStories(courseShort);
-      const existingById = new Map(
-        existingStories.map((story) => [story.storyId, story.data]),
-      );
-
-      const targetIds = Array.from(
-        new Set([
-          ...(storyIds ?? []),
-          ...existingStories.map((story) => story.storyId),
-        ]),
-      );
-
-      let totalWork = Math.max(targetIds.length, 1);
-      let completedWork = 0;
-      setProgress({ current: 0, total: totalWork });
-
-      for (const id of targetIds) {
-        if (controller.signal.aborted) break;
-
-        let data = existingById.get(id);
-        if (!data) {
-          data = await fetchStoryData(id, timeoutMs, controller.signal);
-          await db.saveStory(id, data);
-        }
-
-        const audioUrls = extractStoryAudioUrls(data.elements);
-        if (audioUrls.length > 0) {
-          totalWork += audioUrls.length;
-        }
-
-        completedWork += 1;
-        setProgress({ current: completedWork, total: totalWork });
-
-        for (const rawUrl of audioUrls) {
-          if (controller.signal.aborted) break;
-
-          const cached = await db.getCachedAudio(rawUrl);
-          if (cached) {
-            completedWork += 1;
-            setProgress({ current: completedWork, total: totalWork });
-            continue;
-          }
-
-          const fetchUrl = resolveAudioNetworkUrl(rawUrl);
-          try {
-            const response = await fetchWithTimeout(
-              fetchUrl,
-              timeoutMs,
-              controller.signal,
-            );
-            if (!response.ok) {
-              console.warn(
-                `Failed to fetch audio: ${fetchUrl}`,
-                `status ${response.status}`,
-              );
-            } else {
-              const blob = await response.arrayBuffer();
-              const contentType =
-                response.headers.get("content-type") || "audio/mpeg";
-              await db.cacheAudio(rawUrl, blob, contentType);
-            }
-          } catch (error) {
-            if (controller.signal.aborted) break;
-            if (
-              (error &&
-                typeof error === "object" &&
-                "type" in error &&
-                (error as { type?: unknown }).type === "quota_exceeded") ||
-              (error instanceof Error && error.name === "TimeoutError")
-            ) {
-              throw error;
-            }
-            console.error(`Failed to cache audio: ${fetchUrl}`, error);
-          }
-
-          completedWork += 1;
-          setProgress({ current: completedWork, total: totalWork });
-        }
-      }
+      await downloadCourseForOffline({
+        db,
+        courseShort,
+        storyIds,
+        timeoutMs,
+        signal: controller.signal,
+        onProgress: (current, total) => {
+          setProgress({ current, total });
+        },
+      });
 
       if (!controller.signal.aborted) {
-        await db.syncCourseMetadata(courseShort, true);
         setState("cached");
         notifyOfflineCacheUpdated(courseShort);
         onDownloadComplete?.();
@@ -628,7 +414,11 @@ export function DownloadCourseButton({
 
   const handleRemoveCourse = useCallback(async () => {
     try {
+      const courseStories = await db.listCachedStories(courseShort);
       await db.removeCourse(courseShort);
+      await Promise.allSettled(
+        courseStories.map((s) => removeCachedStoryPage(s.storyId)),
+      );
       setState("idle");
       setErrorMessage(null);
       setProgress({ current: 0, total: 0 });

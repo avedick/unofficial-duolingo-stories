@@ -9,6 +9,10 @@ import {
   notifyOfflineCacheUpdated,
   OFFLINE_CACHE_EVENT,
 } from "@/lib/offline/db";
+import {
+  removeCachedStoryPage,
+  STORY_PAGES_CACHE_NAME,
+} from "@/lib/offline/downloadManager";
 
 export default function DownloadsPage() {
   const [courses, setCourses] = useState<CachedCourse[]>([]);
@@ -91,7 +95,11 @@ export default function DownloadsPage() {
   const handleClearCourse = useCallback(
     async (courseShort: string) => {
       try {
+        const courseStories = await db.listCachedStories(courseShort);
         await db.removeCourse(courseShort);
+        await Promise.allSettled(
+          courseStories.map((s) => removeCachedStoryPage(s.storyId)),
+        );
         if (selectedCourse === courseShort) {
           setSelectedCourse(null);
         }
@@ -108,6 +116,7 @@ export default function DownloadsPage() {
     async (courseShort: string, storyId: number) => {
       try {
         await db.deleteStory(storyId);
+        await removeCachedStoryPage(storyId);
         await db.syncCourseMetadata(courseShort, false);
         notifyOfflineCacheUpdated(courseShort);
         await loadData();
@@ -121,6 +130,9 @@ export default function DownloadsPage() {
   const handleClearAll = useCallback(async () => {
     try {
       await db.clearContentCache();
+      if (typeof caches !== "undefined") {
+        await caches.delete(STORY_PAGES_CACHE_NAME).catch(() => {});
+      }
       setSelectedCourse(null);
       notifyOfflineCacheUpdated();
       await loadData();

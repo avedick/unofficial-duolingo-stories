@@ -1,19 +1,19 @@
 "use client";
-import React from "react";
 import Link from "next/link";
-import StoryTextLine from "../StoryTextLine";
-import { getStoryCacheDB } from "@/lib/offline/db";
-import StoryHeader from "../StoryHeader";
-import StoryHeaderProgress from "../StoryHeaderProgress";
-import Legal from "../layout/legal";
+import React from "react";
 import type { StoryType } from "@/components/editor/story/syntax_parser_new";
 import type {
   StoryElement,
   StoryElementHeader,
   StoryElementLine,
 } from "@/components/editor/story/syntax_parser_types";
+import { getStoryCacheDB } from "@/lib/offline/db";
 import { splitStoryElementsIntoParts } from "@/lib/story-parts";
 import { cn } from "@/lib/utils";
+import Legal from "../layout/legal";
+import StoryHeader from "../StoryHeader";
+import StoryHeaderProgress from "../StoryHeaderProgress";
+import StoryTextLine from "../StoryTextLine";
 
 interface StoryAutoPlayProps {
   story: StoryType & {
@@ -649,6 +649,7 @@ export default function StoryAutoPlay({ story }: StoryAutoPlayProps) {
         setId={story.set_id}
         progress={currentTime}
         length={duration || 1}
+        showOfflineIndicator
       />
       <audio
         ref={audioRef}

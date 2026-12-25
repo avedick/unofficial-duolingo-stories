@@ -452,11 +452,71 @@ export class StoryCacheDB {
   }
 
   /**
-   * Delete a cached story.
+   * Checks whether a story and all of its referenced audio tracks are present
+   * in IndexedDB. Returns false when any audio track is still missing so
+   * interrupted or view-only cached stories can be downloaded/resumed.
+   */
+  async isStoryFullyCached(storyId: number): Promise<boolean> {
+    const story = await this.getStory(storyId);
+    if (!story) return false;
+
+    const audioUrls = extractStoryAudioUrls(story.data.elements);
+    for (const url of audioUrls) {
+      const cachedAudio = await this.getCachedAudio(url);
+      if (!cachedAudio) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Delete a cached story and clean up any cached audio tracks that are not
+   * referenced by another remaining cached story.
    */
   async deleteStory(storyId: number): Promise<void> {
     const db = await this.getDb();
+    const targetRaw = await db.get("stories", storyId);
+    if (!targetRaw) return;
+
+    let candidateAudioUrls = new Set<string>();
+    try {
+      const targetStory = await this.hydrateStory(targetRaw);
+      if (targetStory) {
+        candidateAudioUrls = new Set(
+          extractStoryAudioUrls(targetStory.data.elements),
+        );
+      }
+    } catch {
+      // Proceed with deleting the story record even if hydration fails
+    }
+
     await db.delete("stories", storyId);
+
+    if (candidateAudioUrls.size === 0) return;
+
+    const remainingStories = await this.listCachedStories();
+    const referencedKeys = new Set<string>();
+    for (const remaining of remainingStories) {
+      if (remaining.storyId === storyId) continue;
+      for (const url of extractStoryAudioUrls(remaining.data.elements)) {
+        for (const key of this.getAudioKeyCandidates(url)) {
+          referencedKeys.add(key);
+        }
+      }
+    }
+
+    const unsharedAudioUrls = new Set<string>();
+    for (const url of candidateAudioUrls) {
+      const isShared = this.getAudioKeyCandidates(url).some((key) =>
+        referencedKeys.has(key),
+      );
+      if (!isShared) {
+        unsharedAudioUrls.add(url);
+      }
+    }
+
+    if (unsharedAudioUrls.size > 0) {
+      await this.deleteAudioByUrls(unsharedAudioUrls);
+    }
   }
 
   /**

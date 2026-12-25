@@ -317,3 +317,143 @@ test("clearContentCache removes cached stories and audio while preserving pendin
   const progress = await db.getProgress("es-en");
   assert.ok(progress["101"] > 0);
 });
+
+test("deleteStory removes unshared MP3s from audio store and decreases total cache size", async () => {
+  const db = getStoryCacheDB();
+
+  const storyA: CachedStoryData = {
+    ...SAMPLE_STORY,
+    id: 701,
+    elements: [
+      {
+        type: "LINE",
+        line: {
+          content: {
+            text: "Uno",
+            audio: { url: "audio/701/unique.mp3" },
+          },
+        },
+      },
+      {
+        type: "LINE",
+        line: {
+          content: {
+            text: "Compartido",
+            audio: { url: "audio/shared/common.mp3" },
+          },
+        },
+      },
+    ],
+  };
+
+  const storyB: CachedStoryData = {
+    ...SAMPLE_STORY,
+    id: 702,
+    elements: [
+      {
+        type: "LINE",
+        line: {
+          content: {
+            text: "Dos",
+            audio: { url: `${BLOB_PUBLIC_BASE}audio/shared/common.mp3` },
+          },
+        },
+      },
+      {
+        type: "LINE",
+        line: {
+          content: {
+            text: "Otro",
+            audio: { url: "audio/702/unique.mp3" },
+          },
+        },
+      },
+    ],
+  };
+
+  await db.saveStory(701, storyA);
+  await db.saveStory(702, storyB);
+  await db.cacheAudio(
+    "audio/701/unique.mp3",
+    new ArrayBuffer(1000),
+    "audio/mpeg",
+  );
+  await db.cacheAudio(
+    "audio/shared/common.mp3",
+    new ArrayBuffer(500),
+    "audio/mpeg",
+  );
+  await db.cacheAudio(
+    "audio/702/unique.mp3",
+    new ArrayBuffer(800),
+    "audio/mpeg",
+  );
+  await db.syncCourseMetadata("es-en", true);
+
+  const sizeBefore = await db.getCacheSize();
+
+  await db.deleteStory(701);
+  await db.syncCourseMetadata("es-en", false);
+
+  assert.equal(await db.getStory(701), undefined);
+  assert.equal(
+    await db.getCachedAudio("audio/701/unique.mp3"),
+    undefined,
+    "unique audio of deleted story should be removed",
+  );
+  assert.ok(
+    await db.getCachedAudio("audio/shared/common.mp3"),
+    "shared audio used by remaining story should be kept",
+  );
+  assert.ok(
+    await db.getCachedAudio("audio/702/unique.mp3"),
+    "other story's unique audio should be kept",
+  );
+
+  const sizeAfterFirstDelete = await db.getCacheSize();
+  assert.ok(
+    sizeAfterFirstDelete <= sizeBefore - 1000,
+    "total cache size should decrease by at least the deleted MP3 size",
+  );
+
+  const courseMeta = await db.getCourse("es-en");
+  assert.ok(courseMeta);
+  assert.equal(courseMeta.storyCount, 1);
+  assert.equal(
+    sizeAfterFirstDelete,
+    courseMeta.totalSizeBytes,
+    "total cache size should match remaining course metadata size",
+  );
+
+  await db.deleteStory(702);
+  assert.equal(await db.getCachedAudio("audio/shared/common.mp3"), undefined);
+  assert.equal(await db.getCachedAudio("audio/702/unique.mp3"), undefined);
+  assert.equal(await db.getCacheSize(), 0);
+});
+
+test("isStoryFullyCached returns true only when story and all referenced MP3s are cached", async () => {
+  const db = getStoryCacheDB();
+  const storyWithTwoTracks: CachedStoryData = {
+    ...SAMPLE_STORY,
+    id: 703,
+    elements: [
+      { type: "LINE", audio: { url: "audio/703/1.mp3" } },
+      { type: "LINE", audio: { url: "audio/703/2.mp3" } },
+    ],
+  };
+
+  assert.equal(await db.isStoryFullyCached(703), false);
+
+  await db.saveStory(703, storyWithTwoTracks);
+  assert.equal(
+    await db.isStoryFullyCached(703),
+    false,
+    "story saved without its MP3s must not be reported as fully cached",
+  );
+
+  await db.cacheAudio("audio/703/1.mp3", new ArrayBuffer(128), "audio/mpeg");
+  assert.equal(await db.isStoryFullyCached(703), false);
+
+  await db.cacheAudio("audio/703/2.mp3", new ArrayBuffer(128), "audio/mpeg");
+  assert.equal(await db.isStoryFullyCached(703), true);
+});

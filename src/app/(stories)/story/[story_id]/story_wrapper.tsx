@@ -11,17 +11,7 @@ import { useNavigationMode } from "@/components/NavigationModeProvider";
 import StoryProgress from "@/components/StoryProgress";
 import { authClient } from "@/lib/auth-client";
 import { getAudioCache } from "@/lib/offline/audioCache";
-import {
-  type CachedStoryData,
-  getStoryCacheDB,
-  type PendingOperation,
-} from "@/lib/offline/db";
-import {
-  getDeviceUserAgent,
-  getOrCreateDeviceId,
-  OFFLINE_STORAGE_VERSION,
-} from "@/lib/offline/deviceId";
-import { flushPendingQueue } from "@/lib/offline/pendingQueue";
+import { type CachedStoryData, getStoryCacheDB } from "@/lib/offline/db";
 import { useStoryCache } from "@/lib/offline/useOfflineCache";
 import {
   getCurrentPostHogUser,
@@ -83,10 +73,6 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   const searchParams = useSearchParams();
   const convexAuth = useConvexAuth();
   const recordStoryDone = useMutation(api.storyDone.recordStoryDone);
-  const registerDevice = useMutation(api.offlineSync.registerDevice);
-  const recordSyncCheckpoint = useMutation(
-    api.offlineSync.recordSyncCheckpoint,
-  );
   const [highlight_name, setHighlightName] = React.useState<string[]>([]);
   const [hideNonHighlighted, setHideNonHighlighted] = React.useState(false);
   const [effectiveHideStoryQuestions, setEffectiveHideStoryQuestions] =
@@ -225,58 +211,6 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     : nextStep && !nextStep.nextStoryId
       ? "Review stories"
       : undefined;
-
-  // Auto-flush pending queue when coming back online while inside StoryReader
-  React.useEffect(() => {
-    const handleOnline = async () => {
-      let syncedAny = false;
-      try {
-        await flushPendingQueue(async (op: PendingOperation) => {
-          if (op.type === "completion") {
-            const payload = op.payload as {
-              storyId?: number;
-              time?: number;
-            };
-            if (payload.storyId) {
-              try {
-                await recordStoryDone({
-                  legacyStoryId: payload.storyId,
-                  time: payload.time ?? Date.now(),
-                });
-                syncedAny = true;
-                return { ok: true };
-              } catch (error) {
-                return {
-                  ok: false,
-                  error: String(error),
-                };
-              }
-            }
-          }
-          return { ok: true };
-        });
-
-        if (syncedAny) {
-          const deviceId = getOrCreateDeviceId();
-          try {
-            await recordSyncCheckpoint({ deviceId });
-          } catch {
-            await registerDevice({
-              deviceId,
-              userId: sessionUser?.id ? String(sessionUser.id) : undefined,
-              userAgent: getDeviceUserAgent(),
-              storageVersion: OFFLINE_STORAGE_VERSION,
-            }).catch(() => {});
-          }
-        }
-      } catch {
-        // Silently retry on next online event
-      }
-    };
-
-    window.addEventListener("online", handleOnline);
-    return () => window.removeEventListener("online", handleOnline);
-  }, [recordStoryDone, recordSyncCheckpoint, registerDevice, sessionUser?.id]);
 
   async function completeStoryOnce() {
     const isOffline = typeof navigator !== "undefined" && !navigator.onLine;

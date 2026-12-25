@@ -33,7 +33,11 @@ const PRECACHE_IMAGES = [
   "/badges/google-play-badge.png",
 ];
 const PRECACHE_STATIC = ["/darklight.js"];
-const PRECACHE_AUDIO = ["/sound_done.mp3"];
+const PRECACHE_AUDIO = [
+  "/sound_done.mp3",
+  "/sound_right.mp3",
+  "/sound_wrong.mp3",
+];
 const PRECACHE_PAGES = ["/downloads"];
 
 function isOfflineEnv() {
@@ -246,7 +250,10 @@ self.addEventListener("fetch", (event) => {
 
   // Skip Next.js RSC Flight requests so HTML fallback never corrupts Flight parsing;
   // fail fast when offline so Next.js immediately triggers document navigation.
-  if (url.searchParams.has("_rsc")) {
+  if (
+    url.searchParams.has("_rsc") ||
+    request.headers.get("RSC") === "1"
+  ) {
     if (isOfflineEnv()) {
       event.respondWith(Response.error());
     }
@@ -357,7 +364,16 @@ self.addEventListener("fetch", (event) => {
 async function fromCache(requestOrUrl, cacheName) {
   try {
     const cache = await caches.open(cacheName);
-    return await cache.match(requestOrUrl);
+    const exact = await cache.match(requestOrUrl);
+    if (exact) return exact;
+    if (
+      cacheName === CACHE_NAMES.storyPages ||
+      cacheName === CACHE_NAMES.coursePages ||
+      cacheName === CACHE_NAMES.navigatePages
+    ) {
+      return await cache.match(requestOrUrl, { ignoreVary: true });
+    }
+    return undefined;
   } catch {
     return undefined;
   }

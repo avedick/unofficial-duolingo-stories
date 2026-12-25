@@ -11,6 +11,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { authClient } from "@/lib/auth-client";
+import { cn } from "@/lib/utils";
 import {
   type CachedStoryData,
   getStoryCacheDB,
@@ -63,7 +64,7 @@ function getServerOnlineSnapshot(): boolean {
 
 type SyncStatus = "idle" | "syncing" | "synced" | "error";
 
-export function OfflineIndicator() {
+export function OfflineIndicator({ className }: { className?: string } = {}) {
   const pathname = usePathname();
   const isOnline = useSyncExternalStore(
     subscribeOnlineStatus,
@@ -319,44 +320,48 @@ export function OfflineIndicator() {
   // Auto-sync pending queue whenever online
   useEffect(() => {
     if (!isOnline) {
-      if (syncStatus === "syncing" || syncStatus === "synced") {
-        setSyncStatus("idle");
-      }
+      setSyncStatus((prev) =>
+        prev === "syncing" || prev === "synced" ? "idle" : prev,
+      );
       return;
     }
     void flushAndSync();
-  }, [isOnline, flushAndSync, syncStatus]);
+  }, [isOnline, flushAndSync]);
 
   const totalIssues = pendingCount + failedCount;
+  const hasError = syncStatus === "error" || failedCount > 0;
 
   if (
     isOnline &&
     totalIssues === 0 &&
     syncStatus !== "syncing" &&
-    syncStatus !== "synced"
+    syncStatus !== "synced" &&
+    !hasError
   ) {
     return null;
   }
 
   const badgeTone = !isOnline
     ? "bg-red-100 text-red-800"
-    : syncStatus === "synced" && totalIssues === 0
-      ? "bg-green-100 text-green-800"
-      : failedCount > 0
-        ? "bg-red-100 text-red-800"
+    : hasError
+      ? "bg-red-100 text-red-800"
+      : syncStatus === "synced" && totalIssues === 0
+        ? "bg-green-100 text-green-800"
         : "bg-yellow-100 text-yellow-800";
 
   const ariaLabel = !isOnline
     ? "You are offline"
     : syncStatus === "syncing"
       ? "Syncing offline progress"
-      : syncStatus === "synced" && totalIssues === 0
-        ? "Offline progress synced"
-        : `${totalIssues} pending sync operations`;
+      : hasError
+        ? "Offline sync error"
+        : syncStatus === "synced" && totalIssues === 0
+          ? "Offline progress synced"
+          : `${totalIssues} pending sync operations`;
 
   return (
     <div
-      className="relative flex items-center"
+      className={cn("relative flex items-center", className)}
       data-cy="offline-indicator"
       onMouseEnter={() => setShowTooltip(true)}
       onMouseLeave={() => setShowTooltip(false)}
@@ -367,7 +372,7 @@ export function OfflineIndicator() {
         type="button"
         aria-label={ariaLabel}
         onClick={() => {
-          if (isOnline && pendingCount > 0) {
+          if (isOnline && (pendingCount > 0 || syncStatus === "error")) {
             void flushAndSync();
           }
         }}
@@ -392,6 +397,25 @@ export function OfflineIndicator() {
               <path d="M16 12a9.97 9.97 0 0 1-1.6 5.6" />
             </svg>
             <span>Offline</span>
+          </>
+        ) : hasError ? (
+          <>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            <span>Sync error</span>
           </>
         ) : syncStatus === "synced" && totalIssues === 0 ? (
           <>
@@ -443,11 +467,21 @@ export function OfflineIndicator() {
               Syncing offline progress…
             </p>
           )}
-          {isOnline && syncStatus === "synced" && totalIssues === 0 && (
-            <p className="text-[calc(13/16*1rem)] font-semibold text-green-700">
-              All offline progress synced
+          {isOnline && hasError && (
+            <p className="mb-1 text-[calc(13/16*1rem)] font-semibold text-red-600">
+              {pendingCount > 0
+                ? "Sync failed — click to retry."
+                : "Offline sync failed."}
             </p>
           )}
+          {isOnline &&
+            syncStatus === "synced" &&
+            !hasError &&
+            totalIssues === 0 && (
+              <p className="text-[calc(13/16*1rem)] font-semibold text-green-700">
+                All offline progress synced
+              </p>
+            )}
           {pendingCount > 0 && (
             <p className="text-[calc(12/16*1rem)] text-[var(--text-color-dim)]">
               {pendingCount} operation{pendingCount !== 1 ? "s" : ""} pending

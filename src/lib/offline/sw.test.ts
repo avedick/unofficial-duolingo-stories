@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 
 // ── Routing logic (mirrors public/sw.js v6) ───────────────────────────────
@@ -366,13 +368,27 @@ describe("Service Worker routing", () => {
       cacheName: "next-static",
       strategy: "cacheFirst",
     });
-    assert.deepEqual(
-      getRouteStrategy("https://duostories.org/sound_done.mp3", "no-cors"),
-      {
-        cacheName: "audio",
-        strategy: "cacheFirst",
-      },
+    for (const sound of [
+      "/sound_done.mp3",
+      "/sound_right.mp3",
+      "/sound_wrong.mp3",
+    ]) {
+      assert.deepEqual(
+        getRouteStrategy(`https://duostories.org${sound}`, "no-cors"),
+        {
+          cacheName: "audio",
+          strategy: "cacheFirst",
+        },
+      );
+    }
+
+    const swSource = fs.readFileSync(
+      path.resolve(process.cwd(), "public/sw.js"),
+      "utf8",
     );
+    assert.match(swSource, /"\/sound_done\.mp3"/);
+    assert.match(swSource, /"\/sound_right\.mp3"/);
+    assert.match(swSource, /"\/sound_wrong\.mp3"/);
   });
 
   it("routes same-origin static images and /_next/image to cacheFirst:images", () => {
