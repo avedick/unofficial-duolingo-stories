@@ -228,6 +228,7 @@ export default defineSchema({
     legacyCourseId: v.number(),
     legacyUserId: v.number(),
     lastDoneAt: v.number(),
+    version: v.optional(v.number()),
   })
     .index("by_user_and_story", ["legacyUserId", "storyId"])
     .index("by_user_and_course", ["legacyUserId", "courseId"])
@@ -289,6 +290,10 @@ export default defineSchema({
     lastSyncAt: v.number(),
     createdAt: v.number(),
     storageVersion: v.number(),
+    syncVersion: v.optional(v.number()),
+    cachedStoryIds: v.optional(v.array(v.number())),
+    cachedCourseShorts: v.optional(v.array(v.string())),
+    cachedTotalBytes: v.optional(v.number()),
   })
     .index("by_device_id", ["deviceId"])
     .index("by_user_id", ["userId"]),

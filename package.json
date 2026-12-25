@@ -8,7 +8,7 @@
     "dev": "next",
     "build": "next build",
     "start": "next start",
-    "test": "pnpm exec tsx --test 'src/**/*.test.ts' 'scripts/**/*.test.ts'",
+    "test": "node scripts/run-unit-tests.mjs",
     "test:convex": "vitest run --config vitest.config.mts",
     "test:e2e": "playwright test --config e2e/playwright.config.ts",
     "test:mobile": "vitest run --config vitest.mobile.config.mts",

@@ -11,6 +11,7 @@ import {
 import {
   downloadCourseForOffline,
   downloadStoryForOffline,
+  fetchWithTimeout,
   formatDownloadError,
   NEXT_STATIC_CACHE_NAME,
   removeCachedStoryPage,
@@ -385,6 +386,89 @@ test("downloadCourseForOffline fails on MP3 error and resumes without re-downloa
     const course = await db.getCourse("es-en");
     assert.ok(course);
     assert.equal(course.storyCount, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("fetchWithTimeout and downloadStoryForOffline abort hung requests with TimeoutError", async () => {
+  const db = getStoryCacheDB();
+  const story = makeStory(903, ["audio/903/slow.mp3"]);
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (
+    _input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        const abortErr = new DOMException(
+          "The operation was aborted",
+          "AbortError",
+        );
+        reject(abortErr);
+      });
+    });
+  };
+
+  try {
+    await assert.rejects(
+      () => fetchWithTimeout("https://example.com/hang", 35),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.name === "TimeoutError" &&
+        formatDownloadError(err) ===
+          "Download timed out — check your connection.",
+    );
+
+    await assert.rejects(
+      () =>
+        downloadStoryForOffline({
+          db,
+          storyId: 903,
+          courseShort: "es-en",
+          storyData: story,
+          timeoutMs: 35,
+        }),
+      (err: unknown) => err instanceof Error && err.name === "TimeoutError",
+    );
+
+    assert.equal(
+      await db.getStory(903),
+      undefined,
+      "timed-out download must not save incomplete story",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("downloadStoryForOffline completes over slow delayed connection within timeoutMs", async () => {
+  const db = getStoryCacheDB();
+  const story = makeStory(904, ["audio/904/1.mp3", "audio/904/2.mp3"]);
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async () => {
+    await new Promise((r) => setTimeout(r, 25));
+    return new Response(new Uint8Array(64), {
+      status: 200,
+      headers: { "content-type": "audio/mpeg" },
+    });
+  };
+
+  try {
+    const progressSteps: number[] = [];
+    await downloadStoryForOffline({
+      db,
+      storyId: 904,
+      courseShort: "es-en",
+      storyData: story,
+      timeoutMs: 500,
+      onProgress: (pct) => progressSteps.push(pct),
+    });
+
+    assert.deepEqual(progressSteps, [33, 67, 100]);
+    assert.equal(await db.isStoryFullyCached(904), true);
   } finally {
     globalThis.fetch = originalFetch;
   }

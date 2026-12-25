@@ -1,16 +1,17 @@
-import { test, expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
   createConsoleCollector,
-  logConsoleErrors,
-  waitForServiceWorker,
-  waitForDownloadState,
+  createValidSilenceWavBuffer,
+  enqueueOfflineCompletion,
+  ensureServiceWorkerActive,
   getCachedStoryCount,
   getPendingQueueCount,
-  seedStoryInIndexedDB,
+  getPlayedAudioUrls,
+  installAudioPlaySpy,
+  logConsoleErrors,
   mockExternalRoutes,
-  mockStoryApiRoute,
-  ensureServiceWorkerActive,
-  enqueueOfflineCompletion,
+  waitForDownloadState,
+  waitForServiceWorker,
 } from "./fixtures/sw-test-helper";
 
 const COURSE_SHORT = "test-es-test-en";
@@ -28,10 +29,10 @@ test.describe("Offline Mode — Service Worker", () => {
     expect(registered).toBe(true);
 
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 
-  test("No console errors during SW registration", async ({ page }) => {
+  test("No console or page errors during SW registration", async ({ page }) => {
     const collector = createConsoleCollector(page);
     collector.startCollecting();
 
@@ -39,22 +40,21 @@ test.describe("Offline Mode — Service Worker", () => {
     await waitForServiceWorker(page);
 
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 });
 
-test.describe("Offline Mode — Download", () => {
+test.describe("Offline Mode — Download, Slow Network, and Resume", () => {
   test.beforeEach(async ({ page }) => {
     await mockExternalRoutes(page);
     logConsoleErrors(page);
   });
 
-  test("Download course completes", async ({ page }) => {
+  test("Download course completes via real UI click", async ({ page }) => {
     const collector = createConsoleCollector(page);
     collector.startCollecting();
 
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
-
+    await ensureServiceWorkerActive(page);
     await page.goto(`/${COURSE_SHORT}`);
     await page.waitForLoadState("networkidle");
 
@@ -68,84 +68,207 @@ test.describe("Offline Mode — Download", () => {
     expect(storyCount).toBeGreaterThan(0);
 
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 
-  test("Download story completes individually", async ({ page }) => {
+  test("Download story completes individually via real Download button click and fetches audio", async ({
+    page,
+  }) => {
     const collector = createConsoleCollector(page);
     collector.startCollecting();
 
-    // Pre-seed: when the page loads, the DownloadButton's checkCache will see
-    // the story and set state to "cached", rendering "Downloaded".
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
+    const apiUrls: string[] = [];
+    const audioUrls: string[] = [];
+    page.context().on("request", (req) => {
+      const u = req.url();
+      if (u.includes("/api/story/")) apiUrls.push(u);
+      if (u.includes(".vercel-storage.com/")) audioUrls.push(u);
+    });
 
+    await ensureServiceWorkerActive(page);
     await page.goto(`/${COURSE_SHORT}`);
     await page.waitForLoadState("networkidle");
 
-    // The button should already be in "Downloaded" state because the story is cached
+    const downloadStoryBtn = page
+      .locator('button[aria-label^="Download story"]')
+      .first();
+    await expect(downloadStoryBtn).toBeVisible({ timeout: 10_000 });
+    await downloadStoryBtn.click();
+
     await expect(
-      page.locator('button:has-text("Downloaded")'),
-    ).toBeVisible({ timeout: 10_000 });
+      page.locator('button[aria-label="Remove downloaded story"]').first(),
+    ).toBeVisible({ timeout: 20_000 });
+
+    expect(apiUrls.length).toBeGreaterThanOrEqual(1);
+    expect(audioUrls.length).toBeGreaterThanOrEqual(3);
+
+    const storyCount = await getCachedStoryCount(page);
+    expect(storyCount).toBeGreaterThanOrEqual(1);
 
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 
-  test("Download progress updates", async ({ page }) => {
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
+  test("Slow connection via delayed route shows real progress bar before completing", async ({
+    page,
+  }) => {
+    const collector = createConsoleCollector(page);
+    collector.startCollecting();
 
+    const silenceWav = createValidSilenceWavBuffer();
+    await page.context().route("**/*.vercel-storage.com/**", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await route.fulfill({
+        status: 200,
+        contentType: "audio/wav",
+        body: silenceWav,
+      });
+    });
+
+    await ensureServiceWorkerActive(page);
     await page.goto(`/${COURSE_SHORT}`);
     await page.waitForLoadState("networkidle");
 
-    const downloadBtn = page.locator('button:has-text("Download course")');
-    await expect(downloadBtn).toBeVisible({ timeout: 10_000 });
-    await downloadBtn.click();
+    const downloadStoryBtn = page
+      .locator('button[aria-label^="Download story"]')
+      .first();
+    await expect(downloadStoryBtn).toBeVisible({ timeout: 10_000 });
+    await downloadStoryBtn.click();
 
     const progressBar = page.locator(
-      '[role="progressbar"], div[style*="width"]',
+      '[role="progressbar"][aria-label="Story download progress"]',
     );
-    await expect(progressBar.first()).toBeVisible({ timeout: 5_000 });
+    await expect(progressBar).toBeVisible({ timeout: 5_000 });
 
-    await waitForDownloadState(page, "button", "Course Downloaded", 60_000);
+    await expect(
+      page.locator('button[aria-label="Remove downloaded story"]').first(),
+    ).toBeVisible({ timeout: 25_000 });
+
+    const errors = collector.getErrors();
+    expect(errors).toHaveLength(0);
+  });
+
+  test("Failed MP3 download surfaces error alert and Retry resumes skipping cached MP3s", async ({
+    page,
+  }) => {
+    const silenceWav = createValidSilenceWavBuffer();
+    const requestedAudioPaths: string[] = [];
+    let failSecondTrackOnce = true;
+
+    await page.context().route("**/*.vercel-storage.com/**", async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      requestedAudioPaths.push(pathname);
+      if (pathname.endsWith("/510799dc.mp3") && failSecondTrackOnce) {
+        failSecondTrackOnce = false;
+        await route.fulfill({ status: 503, body: "Service Unavailable" });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "audio/wav",
+        body: silenceWav,
+      });
+    });
+
+    await ensureServiceWorkerActive(page);
+    await page.goto(`/${COURSE_SHORT}`);
+    await page.waitForLoadState("networkidle");
+
+    const downloadStoryBtn = page
+      .locator('button[aria-label^="Download story"]')
+      .first();
+    await expect(downloadStoryBtn).toBeVisible({ timeout: 10_000 });
+    await downloadStoryBtn.click();
+
+    await expect(page.locator('[role="alert"]').first()).toBeVisible({
+      timeout: 10_000,
+    });
+    const retryBtn = page.locator('button[aria-label="Retry download"]').first();
+    await expect(retryBtn).toBeVisible();
+
+    // Clear recorded paths before clicking Retry to prove first track (9a5413ae.mp3) is skipped
+    requestedAudioPaths.length = 0;
+    await retryBtn.click();
+
+    await expect(
+      page.locator('button[aria-label="Remove downloaded story"]').first(),
+    ).toBeVisible({ timeout: 20_000 });
+
+    expect(
+      requestedAudioPaths.some((p) => p.endsWith("/9a5413ae.mp3")),
+    ).toBe(false);
+    expect(
+      requestedAudioPaths.some((p) => p.endsWith("/510799dc.mp3")),
+    ).toBe(true);
   });
 });
 
 test.describe("Offline Mode — Reading and Audio", () => {
   test.beforeEach(async ({ page }) => {
     await mockExternalRoutes(page);
+    logConsoleErrors(page);
   });
 
-  test("Story renders from cache offline", async ({ page, context }) => {
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
+  test("Downloaded story renders real StoryReader text, interactive lines, and OfflineIndicator offline", async ({
+    page,
+    context,
+  }) => {
+    const collector = createConsoleCollector(page);
+    collector.startCollecting();
+
+    const swActive = await ensureServiceWorkerActive(page);
+    expect(swActive).toBe(true);
 
     await page.goto(`/${COURSE_SHORT}`);
     await page.waitForLoadState("networkidle");
 
-    const storyLink = page.locator('a[href*="/story/"]');
-    const storyUrl = await storyLink.first().getAttribute("href");
-    expect(storyUrl).toBeTruthy();
+    const storyLink = page.locator(`a[href="/story/${STORY_ID}"]`).first();
+    await expect(storyLink).toBeVisible({ timeout: 10_000 });
 
-    // Ensure SW is active before going offline
-    const swActive = await ensureServiceWorkerActive(page);
-    expect(swActive).toBe(true);
-    await page.waitForTimeout(500);
+    // Download via real UI button (caches IndexedDB + warms /story/99999 in story-pages-v6)
+    const downloadStoryBtn = page
+      .locator('button[aria-label^="Download story"]')
+      .first();
+    await downloadStoryBtn.click();
+    await expect(
+      page.locator('button[aria-label="Remove downloaded story"]').first(),
+    ).toBeVisible({ timeout: 20_000 });
 
     await context.setOffline(true);
 
-    await page.goto(storyUrl!);
+    await page.goto(`/story/${STORY_ID}`);
     await page.waitForLoadState("domcontentloaded");
 
-    await expect(page.locator("body")).toBeAttached();
+    // Verify OfflineIndicator is mounted and visible inside the story reader header
+    await expect(
+      page.locator('[aria-label="You are offline"]').first(),
+    ).toBeVisible({ timeout: 10_000 });
+
+    // Advance past title page if shown on hard navigation
+    const startBtn = page.locator('button:has-text("Start the Story")');
+    if (await startBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await startBtn.click();
+    }
+
+    // Verify real story title and advance to dialogue line
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible({ timeout: 10_000 });
+    const continueBtn = page
+      .locator('[data-story-footer] button:has-text("continue")')
+      .first();
+    await expect(continueBtn).toBeVisible({ timeout: 10_000 });
+    await continueBtn.click();
+
+    // Assert actual dialogue text rendered in DOM (not just <body>)
+    await expect(page.locator("body")).toContainText(/Hola/i);
+
+    const errors = collector.getErrors();
+    expect(errors).toHaveLength(0);
   });
 
   test("Uncached story shows offline message", async ({ page, context }) => {
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
-
-    // Must register SW first so offline navigations don't fail with
-    // ERR_INTERNET_DISCONNECTED.
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
 
     await context.setOffline(true);
 
@@ -154,44 +277,70 @@ test.describe("Offline Mode — Reading and Audio", () => {
     await expect(page.locator("body")).toContainText(/offline/i);
   });
 
-  test("Audio plays from cached data offline", async ({ page, context }) => {
+  test("Audio plays from cached blob URL offline via real PlayAudio speaker control", async ({
+    page,
+    context,
+  }) => {
+    await installAudioPlaySpy(page);
     const collector = createConsoleCollector(page);
     collector.startCollecting();
 
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
+    const swActive = await ensureServiceWorkerActive(page);
+    expect(swActive).toBe(true);
 
     await page.goto(`/${COURSE_SHORT}`);
     await page.waitForLoadState("networkidle");
 
-    const storyLink = page.locator('a[href*="/story/"]');
-    const storyUrl = await storyLink.first().getAttribute("href");
-    expect(storyUrl).toBeTruthy();
-
-    // Ensure SW is active before going offline
-    const swActive = await ensureServiceWorkerActive(page);
-    expect(swActive).toBe(true);
-    await page.waitForTimeout(500);
+    // Download the story with real voice audio tracks into IndexedDB
+    const downloadStoryBtn = page
+      .locator('button[aria-label^="Download story"]')
+      .first();
+    await expect(downloadStoryBtn).toBeVisible({ timeout: 10_000 });
+    await downloadStoryBtn.click();
+    await expect(
+      page.locator('button[aria-label="Remove downloaded story"]').first(),
+    ).toBeVisible({ timeout: 20_000 });
 
     await context.setOffline(true);
 
-    await page.goto(storyUrl!);
+    await page.goto(`/story/${STORY_ID}`);
     await page.waitForLoadState("domcontentloaded");
 
-    const playButton = page.locator(
-      'button:has(svg), [aria-label*="play"], [aria-label*="audio"]',
-    );
-    if (
-      await playButton
-        .first()
-        .isVisible({ timeout: 3_000 })
-        .catch(() => false)
-    ) {
-      await playButton.first().click();
-      await page.waitForTimeout(1_000);
+    await expect(
+      page.locator('[aria-label="You are offline"]').first(),
+    ).toBeVisible({ timeout: 10_000 });
+
+    const startBtn = page.locator('button:has-text("Start the Story")');
+    if (await startBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await startBtn.click();
     }
 
+    // Click the actual <PlayAudio> speaker control (<img alt="speaker">) unconditionally
+    const speakerImg = page.locator('img[alt="speaker"]').first();
+    await expect(speakerImg).toBeVisible({ timeout: 10_000 });
+    await speakerImg.click();
+
+    await expect
+      .poll(
+        async () => {
+          const urls = await getPlayedAudioUrls(page);
+          return urls.some((u) => u.startsWith("blob:"));
+        },
+        {
+          timeout: 10_000,
+          message:
+            "Clicking <PlayAudio> offline must invoke HTMLAudioElement.play() with a cached blob: URL",
+        },
+      )
+      .toBe(true);
+
+    await expect(page.locator("audio").first()).toHaveAttribute(
+      "src",
+      /^blob:/,
+    );
+
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 });
 
@@ -204,26 +353,14 @@ test.describe("Offline Mode — Sync and Lifecycle", () => {
     const collector = createConsoleCollector(page);
     collector.startCollecting();
 
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
-
-    await page.goto(`/${COURSE_SHORT}`);
-    await page.waitForLoadState("networkidle");
-
-    const storyLink = page.locator('a[href*="/story/"]');
-    const storyUrl = await storyLink.first().getAttribute("href");
-    expect(storyUrl).toBeTruthy();
-
-    await page.goto(storyUrl!);
-    await page.waitForLoadState("networkidle");
-
-    // Ensure SW is active before going offline
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
-    await page.waitForTimeout(500);
+
+    await page.goto(`/story/${STORY_ID}`);
+    await page.waitForLoadState("networkidle");
 
     await context.setOffline(true);
-
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
 
     await enqueueOfflineCompletion(page, STORY_ID);
 
@@ -240,32 +377,21 @@ test.describe("Offline Mode — Sync and Lifecycle", () => {
       .toBe(0);
 
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 
   test("No duplicate entries after sync", async ({ page, context }) => {
     const collector = createConsoleCollector(page);
     collector.startCollecting();
 
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
-
-    await page.goto(`/${COURSE_SHORT}`);
-    await page.waitForLoadState("networkidle");
-
-    const storyLink = page.locator('a[href*="/story/"]');
-    const storyUrl = await storyLink.first().getAttribute("href");
-    expect(storyUrl).toBeTruthy();
-
-    await page.goto(storyUrl!);
-    await page.waitForLoadState("networkidle");
-
-    // Ensure SW is active before going offline
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
-    await page.waitForTimeout(500);
+
+    await page.goto(`/story/${STORY_ID}`);
+    await page.waitForLoadState("networkidle");
 
     await context.setOffline(true);
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
 
     await enqueueOfflineCompletion(page, STORY_ID);
     await enqueueOfflineCompletion(page, STORY_ID);
@@ -283,55 +409,41 @@ test.describe("Offline Mode — Sync and Lifecycle", () => {
     expect(finalCount).toBe(0);
 
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 
   test("Zero console errors in full lifecycle", async ({ page, context }) => {
     const collector = createConsoleCollector(page);
     collector.startCollecting();
 
-    await seedStoryInIndexedDB(page, STORY_ID, COURSE_SHORT);
-
-    // 1. Register SW (visit homepage)
     await page.goto("/");
     await waitForServiceWorker(page);
 
-    // 2. Navigate to course page
     await page.goto(`/${COURSE_SHORT}`);
     await page.waitForLoadState("networkidle");
 
-    // 3. Download course (stories are pre-seeded)
     const downloadBtn = page.locator('button:has-text("Download course")');
     await expect(downloadBtn).toBeVisible({ timeout: 10_000 });
     await downloadBtn.click();
     await waitForDownloadState(page, "button", "Course Downloaded", 30_000);
 
-    // 4. Get story page
-    const storyLink = page.locator('a[href*="/story/"]');
-    const storyUrl = await storyLink.first().getAttribute("href");
-    expect(storyUrl).toBeTruthy();
-
-    // 5. Ensure SW is active before going offline
     const swActive = await ensureServiceWorkerActive(page);
     expect(swActive).toBe(true);
 
-    // 6. Go offline
     await context.setOffline(true);
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
 
-    // 7. Try reading a story
-    await page.goto(storyUrl!);
+    await page.goto(`/story/${STORY_ID}`);
     await page.waitForLoadState("domcontentloaded");
+    await expect(
+      page.locator('[aria-label="You are offline"]').first(),
+    ).toBeVisible({ timeout: 10_000 });
 
-    // 8. Go online
     await context.setOffline(false);
+    await page.waitForTimeout(2_000);
 
-    // 9. Wait for potential sync
-    await page.waitForTimeout(3_000);
-
-    // Verify zero errors throughout the lifecycle
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 });
 
@@ -365,7 +477,7 @@ test.describe("Offline Mode — Audit Bug Regressions (r23)", () => {
     await expect(offlineBadge.first()).toBeVisible({ timeout: 5_000 });
 
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 
   test("Bug 2: Uncached route /faq serves OFFLINE_SHELL instead of browser network error", async ({
@@ -401,14 +513,12 @@ test.describe("Offline Mode — Audit Bug Regressions (r23)", () => {
     const loginBtn = page.locator('[data-cy="login-button"]').first();
     await expect(loginBtn).toBeVisible({ timeout: 10_000 });
 
-    // 1. Offline click shows immediate offline feedback instead of silently hanging
     await context.setOffline(true);
     await loginBtn.click();
     await expect(page.locator('[role="status"]')).toContainText(/offline/i, {
       timeout: 5_000,
     });
 
-    // 2. Returning online clears notice and clicking LOG IN opens /auth/signin
     await context.setOffline(false);
     await expect(page.locator('[role="status"]')).toBeHidden({
       timeout: 5_000,
@@ -421,6 +531,6 @@ test.describe("Offline Mode — Audit Bug Regressions (r23)", () => {
     });
 
     const errors = collector.getErrors();
-    expect(errors.length).toBe(0);
+    expect(errors).toHaveLength(0);
   });
 });

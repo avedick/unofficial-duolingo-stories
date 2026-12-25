@@ -13,19 +13,19 @@ The test suite SHALL verify that Service Worker `/sw.js` registers and claims co
 - **WHEN** a Playwright browser navigates to `/`
 - **THEN** `navigator.serviceWorker.controller` SHALL become active and zero console `error`/`exception` messages SHALL occur
 
-### Requirement: Course and story download works
-The test suite SHALL verify course and individual story download buttons and real-time progress bar updates.
+### Requirement: Course and story download works (including slow connections and resume)
+The test suite SHALL verify course and individual story download buttons via real UI clicks, real-time progress bar updates on throttled/delayed connections (`page.route`), error alert display on failed MP3 downloads, and incremental resume skipping already-cached MP3s on `Retry`.
 
-#### Scenario: Download course and individual story complete with progress bar
-- **WHEN** a Playwright browser opens a course page and triggers course download
-- **THEN** `[role="progressbar"]` SHALL appear, button state SHALL reach `"Course Downloaded"` / `"Downloaded"`, and IndexedDB `stories` count SHALL be `> 0`
+#### Scenario: Download course and individual story complete with progress bar and resume
+- **WHEN** a Playwright browser opens a course page and clicks `Download` or `Download course` (including under simulated `page.route` latency or transient MP3 failure)
+- **THEN** `[role="progressbar"]` SHALL appear, transient MP3 failures SHALL display `[role="alert"]` and resume without re-fetching cached MP3s on `Retry`, button state SHALL reach `"Course Downloaded"` / `"Downloaded"`, and IndexedDB `stories` count SHALL be `> 0`
 
 ### Requirement: Offline reading, audio, and uncached fallback work
-The test suite SHALL verify cached story rendering, cached audio playback, and `OFFLINE_SHELL` fallback on uncached stories and uncached routes (`/faq`) while offline.
+The test suite SHALL verify cached story rendering (real dialogue text, interactive controls, and header `OfflineIndicator`), cached `blob:` audio playback via `<PlayAudio>` (`img[alt="speaker"]`), and `OFFLINE_SHELL` fallback on uncached stories and uncached routes (`/faq`) while offline.
 
 #### Scenario: Cached story and audio work offline
-- **WHEN** `context.setOffline(true)` is active for a cached story
-- **THEN** navigating to the story page and triggering audio playback SHALL succeed with zero console errors
+- **WHEN** `context.setOffline(true)` is active for a downloaded story
+- **THEN** navigating to `/story/:id` SHALL render the reader `OfflineIndicator` and story dialogue text, and clicking `<img alt="speaker">` SHALL invoke `HTMLAudioElement.play()` with a cached `blob:` URL and zero console or `pageerror` exceptions
 
 #### Scenario: Uncached story and uncached `/faq` show `OFFLINE_SHELL` (Bug 2 regression)
 - **WHEN** `context.setOffline(true)` is active and the browser navigates to `/story/888888` or `/faq`

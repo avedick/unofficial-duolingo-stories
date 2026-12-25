@@ -1,7 +1,9 @@
 "use client";
 
+import { api } from "@convex/_generated/api";
+import { useMutation, useQuery } from "convex/react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   type CachedCourse,
   type CachedStory,
@@ -9,10 +11,34 @@ import {
   notifyOfflineCacheUpdated,
   OFFLINE_CACHE_EVENT,
 } from "@/lib/offline/db";
+import { getOrCreateDeviceId } from "@/lib/offline/deviceId";
+import { reportDeviceOfflineSnapshot } from "@/lib/offline/deviceSync";
 import {
   removeCachedStoryPage,
   STORY_PAGES_CACHE_NAME,
 } from "@/lib/offline/downloadManager";
+
+function subscribeDownloadsOnline(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("online", onStoreChange);
+  window.addEventListener("offline", onStoreChange);
+  window.addEventListener("pageshow", onStoreChange);
+  return () => {
+    window.removeEventListener("online", onStoreChange);
+    window.removeEventListener("offline", onStoreChange);
+    window.removeEventListener("pageshow", onStoreChange);
+  };
+}
+
+function getDownloadsOnlineSnapshot(): boolean {
+  if (
+    typeof navigator === "undefined" ||
+    typeof navigator.onLine !== "boolean"
+  ) {
+    return true;
+  }
+  return navigator.onLine;
+}
 
 export default function DownloadsPage() {
   const [courses, setCourses] = useState<CachedCourse[]>([]);
@@ -20,8 +46,26 @@ export default function DownloadsPage() {
   const [totalCacheSize, setTotalCacheSize] = useState(0);
   const [selectedCourse, setSelectedCourse] = useState<string | null>(null);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [deviceId, setDeviceId] = useState<string | null>(null);
+
+  const isOnline = useSyncExternalStore(
+    subscribeDownloadsOnline,
+    getDownloadsOnlineSnapshot,
+    () => true,
+  );
+  const syncDeviceContent = useMutation(
+    api.offlineSync.syncDeviceOfflineContent,
+  );
+  const syncedDevices = useQuery(
+    api.offlineSync.getUserDevices,
+    isOnline && deviceId ? { currentDeviceId: deviceId } : "skip",
+  );
 
   const db = getStoryCacheDB();
+
+  useEffect(() => {
+    setDeviceId(getOrCreateDeviceId());
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -104,12 +148,13 @@ export default function DownloadsPage() {
           setSelectedCourse(null);
         }
         notifyOfflineCacheUpdated(courseShort);
+        void reportDeviceOfflineSnapshot(db, syncDeviceContent);
         await loadData();
       } catch {
         // ignore
       }
     },
-    [db, loadData, selectedCourse],
+    [db, loadData, selectedCourse, syncDeviceContent],
   );
 
   const handleRemoveStory = useCallback(
@@ -119,12 +164,13 @@ export default function DownloadsPage() {
         await removeCachedStoryPage(storyId);
         await db.syncCourseMetadata(courseShort, false);
         notifyOfflineCacheUpdated(courseShort);
+        void reportDeviceOfflineSnapshot(db, syncDeviceContent);
         await loadData();
       } catch {
         // ignore
       }
     },
-    [db, loadData],
+    [db, loadData, syncDeviceContent],
   );
 
   const handleClearAll = useCallback(async () => {
@@ -135,11 +181,12 @@ export default function DownloadsPage() {
       }
       setSelectedCourse(null);
       notifyOfflineCacheUpdated();
+      void reportDeviceOfflineSnapshot(db, syncDeviceContent);
       await loadData();
     } catch {
       // ignore
     }
-  }, [db, loadData]);
+  }, [db, loadData, syncDeviceContent]);
 
   if (courses.length === 0) {
     return (
@@ -180,6 +227,36 @@ export default function DownloadsPage() {
       <div className="mb-4 text-[calc(14/16*1rem)] text-[var(--text-color-dim)]">
         Total cache size: {formatSize(totalCacheSize)}
       </div>
+
+      {isOnline && syncedDevices && syncedDevices.length > 0 && (
+        <div
+          data-cy="synced-devices-panel"
+          className="mb-4 rounded-xl border border-[var(--overview-hr)] px-4 py-3 text-[calc(12/16*1rem)] text-[var(--text-color-dim)]"
+        >
+          <div className="mb-1 font-semibold text-[var(--text-color)]">
+            Synced offline devices ({syncedDevices.length})
+          </div>
+          <ul className="space-y-1">
+            {syncedDevices.map((dev) => (
+              <li
+                key={dev.deviceId}
+                className="flex items-center justify-between gap-2"
+              >
+                <span>
+                  {dev.isCurrentDevice
+                    ? "This browser"
+                    : `Device ${dev.deviceId.slice(0, 8)}`}
+                </span>
+                <span>
+                  {dev.cachedStoryIds.length}{" "}
+                  {dev.cachedStoryIds.length === 1 ? "story" : "stories"} · sync
+                  v{dev.syncVersion}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="space-y-3">
         {courses.map((course) => {

@@ -39,15 +39,15 @@ The system SHALL expose a bounded query `getDeltaSince({ since, storyIds?, limit
 - **WHEN** `getDeltaSince` checks a story that was deleted (`deleted: true`), unpublished (`public: false`), or no longer exists in `stories`
 - **THEN** the story SHALL be returned with `isDeleted: true` so the client removes it from IndexedDB
 
-### Requirement: user_devices table structure
-The `user_devices` table SHALL exist in the Convex schema with fields: `deviceId` (string, indexed via `by_device_id`), `userId` (optional string, indexed via `by_user_id`), `userAgent` (string), `lastSyncAt` (number, epoch ms), `createdAt` (number, epoch ms), and `storageVersion` (number).
+### Requirement: user_devices table structure and offline content tracking
+The `user_devices` table SHALL exist in the Convex schema with fields: `deviceId` (string, indexed via `by_device_id`), `userId` (optional string, indexed via `by_user_id`), `userAgent` (string), `lastSyncAt` (number, epoch ms), `createdAt` (number, epoch ms), `storageVersion` (number), `syncVersion` (optional number), `cachedStoryIds` (optional array of numbers), `cachedCourseShorts` (optional array of strings), and `cachedTotalBytes` (optional number).
 
-#### Scenario: Table schema validated
-- **WHEN** `defineSchema` runs with the `user_devices` table
-- **THEN** the schema SHALL validate all required fields and indexes (`by_device_id`, `by_user_id`)
+#### Scenario: Device content inventory synced and queried by user
+- **WHEN** a client downloads or removes offline stories and calls `syncDeviceOfflineContent`
+- **THEN** the server SHALL store the normalized `cachedStoryIds`, `cachedCourseShorts`, and `cachedTotalBytes`, increment `syncVersion`, and return the user's devices via `getUserDevices` using the `by_user_id` index
 
-### Requirement: Conflict resolution and idempotent completion sync
-When one or multiple devices sync offline story completions, the client queue SHALL deduplicate repeated completions per `storyId` (last-write-wins), and the server SHALL clamp future client timestamps (`Math.min(time, Date.now())`), deduplicate identical `(legacyUserId, storyId, time)` completions, and advance `story_done_state.lastDoneAt` monotonically via `Math.max`.
+### Requirement: Conflict resolution, version checking, and idempotent completion sync
+When one or multiple devices sync offline story completions or device inventories, mutations (`recordSyncCheckpoint`, `syncDeviceOfflineContent`, and `recordStoryDone`) SHALL check optional expected version numbers (`expectedSyncVersion` / `expectedVersion`), increment `syncVersion` / `story_done_state.version` on updates, clamp future client timestamps (`Math.min(time, Date.now())`), deduplicate identical `(legacyUserId, storyId, time)` completions, and advance `story_done_state.lastDoneAt` monotonically via `Math.max`.
 
 #### Scenario: Duplicate completion handled idempotently
 - **WHEN** `recordStoryDone` receives an already-recorded completion for the same user, story, and timestamp

@@ -1,5 +1,7 @@
 "use client";
 
+import { api } from "@convex/_generated/api";
+import { useMutation } from "convex/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type CachedStoryData,
@@ -7,6 +9,7 @@ import {
   notifyOfflineCacheUpdated,
   OFFLINE_CACHE_EVENT,
 } from "../lib/offline/db";
+import { reportDeviceOfflineSnapshot } from "../lib/offline/deviceSync";
 import {
   DEFAULT_DOWNLOAD_TIMEOUT_MS,
   downloadCourseForOffline,
@@ -49,6 +52,9 @@ export function DownloadButton({
   const abortRef = useRef<AbortController | null>(null);
 
   const db = getStoryCacheDB();
+  const syncDeviceContent = useMutation(
+    api.offlineSync.syncDeviceOfflineContent,
+  );
 
   const checkCache = useCallback(async () => {
     try {
@@ -107,6 +113,7 @@ export function DownloadButton({
         setState("cached");
         setProgress(100);
         notifyOfflineCacheUpdated(courseShort);
+        void reportDeviceOfflineSnapshot(db, syncDeviceContent);
         onDownloadComplete?.();
       }
     } catch (error) {
@@ -126,6 +133,7 @@ export function DownloadButton({
     courseShort,
     timeoutMs,
     db,
+    syncDeviceContent,
     onDownloadStart,
     onDownloadComplete,
     onDownloadError,
@@ -141,13 +149,14 @@ export function DownloadButton({
       setErrorMessage(null);
       setProgress(0);
       notifyOfflineCacheUpdated(courseShort);
+      void reportDeviceOfflineSnapshot(db, syncDeviceContent);
       onRemove?.();
     } catch {
       // ignore
     } finally {
       setIsRemoving(false);
     }
-  }, [storyId, courseShort, db, onRemove]);
+  }, [storyId, courseShort, db, syncDeviceContent, onRemove]);
 
   const handleDismissError = useCallback(() => {
     setErrorMessage(null);
@@ -314,6 +323,9 @@ export function DownloadCourseButton({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const db = getStoryCacheDB();
+  const syncDeviceContent = useMutation(
+    api.offlineSync.syncDeviceOfflineContent,
+  );
 
   const checkCache = useCallback(async () => {
     try {
@@ -389,6 +401,7 @@ export function DownloadCourseButton({
       if (!controller.signal.aborted) {
         setState("cached");
         notifyOfflineCacheUpdated(courseShort);
+        void reportDeviceOfflineSnapshot(db, syncDeviceContent);
         onDownloadComplete?.();
       }
     } catch (error) {
@@ -407,6 +420,7 @@ export function DownloadCourseButton({
     storyIds,
     timeoutMs,
     db,
+    syncDeviceContent,
     onDownloadStart,
     onDownloadComplete,
     onDownloadError,
@@ -423,10 +437,11 @@ export function DownloadCourseButton({
       setErrorMessage(null);
       setProgress({ current: 0, total: 0 });
       notifyOfflineCacheUpdated(courseShort);
+      void reportDeviceOfflineSnapshot(db, syncDeviceContent);
     } catch {
       // ignore
     }
-  }, [courseShort, db]);
+  }, [courseShort, db, syncDeviceContent]);
 
   const handleCancel = useCallback(() => {
     abortRef.current?.abort();

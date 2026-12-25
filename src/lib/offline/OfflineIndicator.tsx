@@ -23,6 +23,11 @@ import {
   OFFLINE_STORAGE_VERSION,
 } from "./deviceId";
 import {
+  readLocalDeviceSyncVersion,
+  reportDeviceOfflineSnapshot,
+  writeLocalDeviceSyncVersion,
+} from "./deviceSync";
+import {
   flushPendingQueue,
   OFFLINE_QUEUE_CHANNEL,
   OFFLINE_QUEUE_EVENT,
@@ -82,6 +87,9 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
   const recordSyncCheckpoint = useMutation(
     api.offlineSync.recordSyncCheckpoint,
   );
+  const syncDeviceContent = useMutation(
+    api.offlineSync.syncDeviceOfflineContent,
+  );
   const { data: session, isPending: isSessionPending } =
     authClient.useSession();
 
@@ -111,10 +119,24 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
       userId,
       userAgent: getDeviceUserAgent(),
       storageVersion: OFFLINE_STORAGE_VERSION,
-    }).catch(() => {
-      registeredKeyRef.current = null;
-    });
-  }, [isOnline, isSessionPending, session?.user?.id, registerDevice]);
+    })
+      .then(() => {
+        void reportDeviceOfflineSnapshot(
+          getStoryCacheDB(),
+          syncDeviceContent,
+          "replace",
+        );
+      })
+      .catch(() => {
+        registeredKeyRef.current = null;
+      });
+  }, [
+    isOnline,
+    isSessionPending,
+    session?.user?.id,
+    registerDevice,
+    syncDeviceContent,
+  ]);
 
   const refreshCounts = useCallback(async () => {
     try {
@@ -236,14 +258,25 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
         if (syncedAny || result.flushed > 0) {
           const deviceId = getOrCreateDeviceId();
           try {
-            await recordSyncCheckpoint({ deviceId });
-          } catch {
-            await registerDevice({
+            const checkpoint = await recordSyncCheckpoint({
               deviceId,
-              userId: session?.user?.id ? String(session.user.id) : undefined,
-              userAgent: getDeviceUserAgent(),
-              storageVersion: OFFLINE_STORAGE_VERSION,
-            }).catch(() => {});
+              expectedSyncVersion: readLocalDeviceSyncVersion(),
+            });
+            writeLocalDeviceSyncVersion(checkpoint.syncVersion);
+          } catch {
+            const snapshot = await reportDeviceOfflineSnapshot(
+              db,
+              syncDeviceContent,
+              "replace",
+            );
+            if (!snapshot) {
+              await registerDevice({
+                deviceId,
+                userId: session?.user?.id ? String(session.user.id) : undefined,
+                userAgent: getDeviceUserAgent(),
+                storageVersion: OFFLINE_STORAGE_VERSION,
+              }).catch(() => {});
+            }
           }
         }
 
@@ -273,6 +306,7 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
     registerDevice,
     session?.user?.id,
     syncCachedStoryDeltas,
+    syncDeviceContent,
   ]);
 
   // Refresh queue counts and close stale tooltip on route changes (e.g. /downloads) and online/offline transitions

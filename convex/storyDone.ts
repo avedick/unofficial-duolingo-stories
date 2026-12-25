@@ -1,17 +1,18 @@
-import { mutation, query } from "./_generated/server";
+import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { v } from "convex/values";
+import { mutation, query } from "./_generated/server";
+import { maybeQualifyCourseInterestSignal } from "./courseInterest";
+import { recordCourseReadStats } from "./courseReadStats";
 import {
   getSessionLegacyUserId,
   requireSessionLegacyUserId,
 } from "./lib/authorization";
-import { maybeQualifyCourseInterestSignal } from "./courseInterest";
-import { recordCourseReadStats } from "./courseReadStats";
 
 const storyDoneInputValidator = v.object({
   legacyStoryId: v.number(),
   time: v.optional(v.number()),
+  expectedVersion: v.optional(v.number()),
 });
 
 const dashboardCourseValidator = v.object({
@@ -44,6 +45,8 @@ export const recordStoryDone = mutation({
   returns: v.object({
     inserted: v.boolean(),
     docId: v.id("story_done"),
+    stateVersion: v.optional(v.number()),
+    conflictResolved: v.optional(v.boolean()),
   }),
   handler: async (ctx, args) => {
     const legacyUserId = await getSessionLegacyUserId(ctx);
@@ -100,6 +103,9 @@ export const recordStoryDone = mutation({
       await recordCourseReadStats(ctx, done);
     }
 
+    let stateVersion: number | undefined;
+    let conflictResolved: boolean | undefined;
+
     if (typeof legacyUserId === "number") {
       const course = await ctx.db.get(story.courseId);
       if (
@@ -107,14 +113,17 @@ export const recordStoryDone = mutation({
         typeof course.legacyId === "number" &&
         typeof story.legacyId === "number"
       ) {
-        await upsertStoryDoneState(ctx, {
+        const stateResult = await upsertStoryDoneState(ctx, {
           legacyUserId,
           storyId: story._id,
           courseId: story.courseId,
           legacyStoryId: story.legacyId,
           legacyCourseId: course.legacyId,
           lastDoneAt: doneAt,
+          expectedVersion: args.expectedVersion,
         });
+        stateVersion = stateResult.version;
+        conflictResolved = stateResult.conflictResolved;
         await upsertCourseActivity(ctx, {
           legacyUserId,
           courseId: story.courseId,
@@ -129,7 +138,12 @@ export const recordStoryDone = mutation({
       }
     }
 
-    return inserted ? { inserted: true, docId } : { inserted: false, docId };
+    return {
+      inserted,
+      docId,
+      ...(stateVersion !== undefined ? { stateVersion } : {}),
+      ...(conflictResolved !== undefined ? { conflictResolved } : {}),
+    };
   },
 });
 
@@ -350,8 +364,9 @@ async function upsertStoryDoneState(
     legacyCourseId: number;
     legacyUserId: number;
     lastDoneAt: number;
+    expectedVersion?: number;
   },
-) {
+): Promise<{ version: number; conflictResolved: boolean }> {
   const existingRows = await ctx.db
     .query("story_done_state")
     .withIndex("by_user_and_story", (q) =>
@@ -359,18 +374,43 @@ async function upsertStoryDoneState(
     )
     .collect();
   if (existingRows.length === 0) {
-    await ctx.db.insert("story_done_state", args);
-    return;
+    const conflictResolved =
+      args.expectedVersion !== undefined && args.expectedVersion !== 0;
+    await ctx.db.insert("story_done_state", {
+      storyId: args.storyId,
+      courseId: args.courseId,
+      legacyStoryId: args.legacyStoryId,
+      legacyCourseId: args.legacyCourseId,
+      legacyUserId: args.legacyUserId,
+      lastDoneAt: args.lastDoneAt,
+      version: 1,
+    });
+    return { version: 1, conflictResolved };
   }
 
+  let latestVersion = 1;
+  let conflictResolved = false;
+
   for (const row of existingRows) {
+    const currentVersion = row.version ?? 1;
+    if (
+      args.expectedVersion !== undefined &&
+      args.expectedVersion !== currentVersion
+    ) {
+      conflictResolved = true;
+    }
+    const nextVersion = currentVersion + 1;
+    latestVersion = Math.max(latestVersion, nextVersion);
     await ctx.db.patch(row._id, {
       courseId: args.courseId,
       legacyStoryId: args.legacyStoryId,
       legacyCourseId: args.legacyCourseId,
       lastDoneAt: Math.max(row.lastDoneAt, args.lastDoneAt),
+      version: nextVersion,
     });
   }
+
+  return { version: latestVersion, conflictResolved };
 }
 
 async function getNextStepForCourse(
