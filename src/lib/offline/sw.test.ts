@@ -228,6 +228,7 @@ describe("Service Worker routing", () => {
       "https://duostories.org/story/123",
       "https://duostories.org/story/456",
       "https://duostories.org/story/789/script",
+      "https://duostories.org/story/99999/auto_play",
     ];
     for (const url of urls) {
       const result = getRouteStrategy(url, "navigate");
@@ -424,7 +425,9 @@ describe("Service Worker routing", () => {
 
   it("routes same-origin static images and /_next/image to cacheFirst:images", () => {
     const urls = [
+      "https://duostories.org/favicon.ico",
       "https://duostories.org/Duostories.svg",
+      "https://duostories.org/demo-avatars/daniel.svg",
       "https://duostories.org/badges/app-store-badge.svg",
       "https://duostories.org/badges/google-play-badge.png",
       "https://duostories.org/_next/image?url=%2FDuostories.svg&w=256&q=75",
@@ -436,6 +439,13 @@ describe("Service Worker routing", () => {
         strategy: "cacheFirst",
       });
     }
+
+    const swSource = fs.readFileSync(
+      path.resolve(process.cwd(), "public/sw.js"),
+      "utf8",
+    );
+    assert.match(swSource, /"\/favicon\.ico"/);
+    assert.match(swSource, /"\/demo-avatars\/daniel\.svg"/);
   });
 
   it("routes cloudfront audio icon to staleWhileRevalidate:illustrations", () => {

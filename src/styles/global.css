@@ -113,8 +113,8 @@
   margin-top: -6px;
   border: 3px solid var(--body-background);
   border-radius: 9999px;
-  background: var(--button-blue-color);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  background: var(--link-blue, #1cb0f6);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 
 .autoplay-slider::-moz-range-track {
@@ -127,7 +127,7 @@
 .autoplay-slider::-moz-range-progress {
   height: 8px;
   border-radius: 9999px;
-  background: var(--button-blue-color);
+  background: var(--link-blue, #1cb0f6);
 }
 
 .autoplay-slider::-moz-range-thumb {
@@ -135,8 +135,8 @@
   height: 20px;
   border: 3px solid var(--body-background);
   border-radius: 9999px;
-  background: var(--button-blue-color);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  background: var(--link-blue, #1cb0f6);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 
 .audio-cutter-region-content {

@@ -2,6 +2,7 @@
 import Link from "next/link";
 import React from "react";
 import { OfflineIndicator } from "@/lib/offline/OfflineIndicator";
+import { stopAllStoryAudio } from "@/lib/story-audio-lifecycle";
 import ProgressBar from "../ProgressBar";
 import VisuallyHidden from "../VisuallyHidden";
 
@@ -18,6 +19,7 @@ interface StoryHeaderProgressProps {
   length?: number;
   editHref?: string;
   showOfflineIndicator?: boolean;
+  onQuit?: () => void;
 }
 
 function PencilIcon() {
@@ -54,6 +56,7 @@ function StoryHeaderProgress({
   length,
   editHref,
   showOfflineIndicator = false,
+  onQuit,
 }: StoryHeaderProgressProps) {
   const courseHref = course
     ? (setId ?? 0) > 0
@@ -73,6 +76,10 @@ function StoryHeaderProgress({
           data-cy="quit"
           href={courseHref}
           style={closeIconStyle}
+          onClick={() => {
+            stopAllStoryAudio();
+            onQuit?.();
+          }}
         >
           <VisuallyHidden>Back to Course Page</VisuallyHidden>
         </Link>
@@ -91,6 +98,9 @@ function StoryHeaderProgress({
         {editHref ? (
           <Link
             href={editHref}
+            onClick={() => {
+              stopAllStoryAudio();
+            }}
             className="ml-2 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--header-border)] bg-[var(--body-background)] text-[var(--text-color-dim)] transition-colors duration-100 hover:border-[color:color-mix(in_srgb,var(--link-blue)_22%,var(--header-border))] hover:bg-[color:color-mix(in_srgb,var(--overview-hr)_35%,var(--body-background))] hover:text-[var(--text-color)] active:bg-[color:color-mix(in_srgb,var(--overview-hr)_55%,var(--body-background))] max-[500px]:h-10 max-[500px]:w-10"
           >
             <PencilIcon />

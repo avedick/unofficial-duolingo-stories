@@ -213,8 +213,7 @@ export function makeSampleStoryData(storyId: number, courseShort: string) {
     "https://stories-cdn.duolingo.com/image/e1d2c08f443668d8f99ef3d26f1d04b70d187ab3.svg";
   const avatar1 =
     "https://stories-cdn.duolingo.com/image/f118359885a5dc9babe4808c746e1c15ea9cd6f4.svg";
-  const avatar2 =
-    "https://stories-cdn.duolingo.com/image/547791b824e6c7c17c9ed30c66c8e0f1c1d3d1b7.svg";
+  const avatar2 = "/demo-avatars/daniel.svg";
   const headerAudio =
     storyId === 100000 ? "audio/43/2a532e34.mp3" : "audio/989/9a5413ae.mp3";
   const line1Audio =

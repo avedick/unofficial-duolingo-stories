@@ -15,6 +15,36 @@ const MAX_TRACKED_STORY_IDS = 500;
 const MAX_TRACKED_COURSES = 200;
 const MAX_USER_DEVICES_RETURNED = 20;
 
+function assertValidDeviceId(deviceId: string): void {
+  if (deviceId.trim().length === 0) {
+    throw new Error("Invalid deviceId: must not be empty");
+  }
+}
+
+function assertValidStorageVersion(storageVersion: number): void {
+  if (!Number.isInteger(storageVersion) || storageVersion < 1) {
+    throw new Error(
+      `Invalid storageVersion: expected positive integer, received ${storageVersion}`,
+    );
+  }
+}
+
+function assertValidExpectedSyncVersion(expectedSyncVersion: number): void {
+  if (!Number.isInteger(expectedSyncVersion) || expectedSyncVersion < 0) {
+    throw new Error(
+      `Invalid expectedSyncVersion: expected non-negative integer, received ${expectedSyncVersion}`,
+    );
+  }
+}
+
+function assertValidCachedTotalBytes(cachedTotalBytes: number): void {
+  if (!Number.isFinite(cachedTotalBytes) || cachedTotalBytes < 0) {
+    throw new Error(
+      `Invalid cachedTotalBytes: expected non-negative number, received ${cachedTotalBytes}`,
+    );
+  }
+}
+
 function normalizeStoryIds(ids: Array<number>): Array<number> {
   return Array.from(
     new Set(
@@ -74,6 +104,12 @@ export const registerDevice = mutation({
   },
   returns: v.string(),
   handler: async (ctx, args) => {
+    assertValidDeviceId(args.deviceId);
+    assertValidStorageVersion(args.storageVersion);
+    if (args.cachedTotalBytes !== undefined) {
+      assertValidCachedTotalBytes(args.cachedTotalBytes);
+    }
+
     const existing = await ctx.db
       .query("user_devices")
       .withIndex("by_device_id", (q) => q.eq("deviceId", args.deviceId))
@@ -135,8 +171,10 @@ export const registerDevice = mutation({
 /**
  * Updates `lastSyncAt` and increments `syncVersion` on an existing
  * `user_devices` record after a successful offline pending-queue flush.
- * When `expectedSyncVersion` is provided, enforces optimistic concurrency
- * checking and rejects stale checkpoints.
+ * When `expectedSyncVersion` is provided and differs from the stored version,
+ * returns `{ syncVersion: currentVersion, conflict: true }` without throwing
+ * an uncaught server error so the client can adopt the authoritative version
+ * and reconcile via retry or merge.
  */
 export const recordSyncCheckpoint = mutation({
   args: {
@@ -145,8 +183,14 @@ export const recordSyncCheckpoint = mutation({
   },
   returns: v.object({
     syncVersion: v.number(),
+    conflict: v.boolean(),
   }),
   handler: async (ctx, args) => {
+    assertValidDeviceId(args.deviceId);
+    if (args.expectedSyncVersion !== undefined) {
+      assertValidExpectedSyncVersion(args.expectedSyncVersion);
+    }
+
     const existing = await ctx.db
       .query("user_devices")
       .withIndex("by_device_id", (q) => q.eq("deviceId", args.deviceId))
@@ -161,9 +205,10 @@ export const recordSyncCheckpoint = mutation({
       args.expectedSyncVersion !== undefined &&
       args.expectedSyncVersion !== currentVersion
     ) {
-      throw new Error(
-        `Sync version conflict for device ${args.deviceId}: expected v${args.expectedSyncVersion}, current v${currentVersion}`,
-      );
+      return {
+        syncVersion: currentVersion,
+        conflict: true,
+      };
     }
 
     const nextVersion = currentVersion + 1;
@@ -171,7 +216,10 @@ export const recordSyncCheckpoint = mutation({
       lastSyncAt: Date.now(),
       syncVersion: nextVersion,
     });
-    return { syncVersion: nextVersion };
+    return {
+      syncVersion: nextVersion,
+      conflict: false,
+    };
   },
 });
 
@@ -204,6 +252,15 @@ export const syncDeviceOfflineContent = mutation({
   },
   returns: syncedDeviceContentResultValidator,
   handler: async (ctx, args) => {
+    assertValidDeviceId(args.deviceId);
+    assertValidCachedTotalBytes(args.cachedTotalBytes);
+    if (args.storageVersion !== undefined) {
+      assertValidStorageVersion(args.storageVersion);
+    }
+    if (args.expectedSyncVersion !== undefined) {
+      assertValidExpectedSyncVersion(args.expectedSyncVersion);
+    }
+
     const existing = await ctx.db
       .query("user_devices")
       .withIndex("by_device_id", (q) => q.eq("deviceId", args.deviceId))
@@ -502,8 +559,7 @@ export const getDeltaSince = query({
 
 const DEMO_AVATAR_BEA =
   "https://stories-cdn.duolingo.com/image/f118359885a5dc9babe4808c746e1c15ea9cd6f4.svg";
-const DEMO_AVATAR_EDDY =
-  "https://stories-cdn.duolingo.com/image/547791b824e6c7c17c9ed30c66c8e0f1c1d3d1b7.svg";
+const DEMO_AVATAR_EDDY = "/demo-avatars/daniel.svg";
 const DEMO_ILLUSTRATION =
   "https://stories-cdn.duolingo.com/image/e1d2c08f443668d8f99ef3d26f1d04b70d187ab3.svg";
 

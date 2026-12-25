@@ -23,9 +23,8 @@ import {
   OFFLINE_STORAGE_VERSION,
 } from "./deviceId";
 import {
-  readLocalDeviceSyncVersion,
   reportDeviceOfflineSnapshot,
-  writeLocalDeviceSyncVersion,
+  syncCheckpointWithReconciliation,
 } from "./deviceSync";
 import {
   flushPendingQueue,
@@ -114,22 +113,23 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
     if (registeredKeyRef.current === registrationKey) return;
     registeredKeyRef.current = registrationKey;
 
-    void registerDevice({
-      deviceId: getOrCreateDeviceId(),
-      userId,
-      userAgent: getDeviceUserAgent(),
-      storageVersion: OFFLINE_STORAGE_VERSION,
-    })
-      .then(() => {
-        void reportDeviceOfflineSnapshot(
-          getStoryCacheDB(),
-          syncDeviceContent,
-          "replace",
-        );
-      })
-      .catch(() => {
-        registeredKeyRef.current = null;
+    void (async () => {
+      const snapshot = await reportDeviceOfflineSnapshot(
+        getStoryCacheDB(),
+        syncDeviceContent,
+        "merge",
+      );
+      if (snapshot) return;
+
+      await registerDevice({
+        deviceId: getOrCreateDeviceId(),
+        userId,
+        userAgent: getDeviceUserAgent(),
+        storageVersion: OFFLINE_STORAGE_VERSION,
       });
+    })().catch(() => {
+      registeredKeyRef.current = null;
+    });
   }, [
     isOnline,
     isSessionPending,
@@ -257,27 +257,19 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
 
         if (syncedAny || result.flushed > 0) {
           const deviceId = getOrCreateDeviceId();
-          try {
-            const checkpoint = await recordSyncCheckpoint({
-              deviceId,
-              expectedSyncVersion: readLocalDeviceSyncVersion(),
-            });
-            writeLocalDeviceSyncVersion(checkpoint.syncVersion);
-          } catch {
-            const snapshot = await reportDeviceOfflineSnapshot(
-              db,
-              syncDeviceContent,
-              "replace",
-            );
-            if (!snapshot) {
-              await registerDevice({
+          await syncCheckpointWithReconciliation({
+            db,
+            deviceId,
+            recordSyncCheckpoint,
+            syncDeviceContent,
+            registerFallback: () =>
+              registerDevice({
                 deviceId,
                 userId: session?.user?.id ? String(session.user.id) : undefined,
                 userAgent: getDeviceUserAgent(),
                 storageVersion: OFFLINE_STORAGE_VERSION,
-              }).catch(() => {});
-            }
-          }
+              }),
+          });
         }
 
         if (result.failed > 0) {

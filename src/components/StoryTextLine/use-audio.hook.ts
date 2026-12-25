@@ -5,6 +5,10 @@ import type {
   StoryElementLine,
 } from "@/components/editor/story/syntax_parser_types";
 import { getAudioCache } from "@/lib/offline/audioCache";
+import {
+  registerStoryAudioStopper,
+  stopHTMLAudioElement,
+} from "@/lib/story-audio-lifecycle";
 
 declare global {
   interface Window {
@@ -44,6 +48,7 @@ export default function useAudio(
       : element.learningLanguageTitleContent?.audio;
   const ref = React.useRef<HTMLAudioElement>(null);
   const cancelPlaybackRef = React.useRef<(() => void) | null>(null);
+  const playbackGenerationRef = React.useRef(0);
   // Autoplay request timestamp. Kept until playback actually starts (or the
   // request expires), so an effect cleanup that aborts the pending play()
   // (StrictMode, hidden Activity) can retry.
@@ -53,13 +58,78 @@ export default function useAudio(
     if (!enabled || !audio?.url || !ref.current) return;
 
     const audioObject = ref.current;
+    const generation = ++playbackGenerationRef.current;
 
-    // Stop any currently playing audio
-    if (window.playing_audio?.length) {
-      window.playing_audio.forEach((cancel) => cancel());
+    // Stop any currently playing audio across lines
+    if (typeof window !== "undefined" && window.playing_audio?.length) {
+      const activeCancels = [...window.playing_audio];
+      window.playing_audio = [];
+      for (const cancelFn of activeCancels) {
+        cancelFn();
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.playing_audio = [];
     }
 
-    window.playing_audio = [];
+    const timeouts: number[] = [];
+    let completionTimeout: number | undefined;
+    let cancelled = false;
+    let unregisterLifecycle: (() => void) | null = null;
+
+    const clearScheduledUpdates = () => {
+      timeouts.forEach(clearTimeout);
+      timeouts.length = 0;
+      if (completionTimeout !== undefined) {
+        clearTimeout(completionTimeout);
+        completionTimeout = undefined;
+      }
+    };
+
+    const completePlayback = () => {
+      clearScheduledUpdates();
+      unregisterLifecycle?.();
+      unregisterLifecycle = null;
+      if (typeof window !== "undefined" && window.playing_audio) {
+        window.playing_audio = window.playing_audio.filter(
+          (entry) => entry !== cancel,
+        );
+      }
+      if (cancelPlaybackRef.current === cancel) {
+        cancelPlaybackRef.current = null;
+      }
+      setAudioRange(9999);
+    };
+
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (playbackGenerationRef.current === generation) {
+        playbackGenerationRef.current += 1;
+      }
+      clearScheduledUpdates();
+      unregisterLifecycle?.();
+      unregisterLifecycle = null;
+      audioObject.removeEventListener("ended", completePlayback);
+      stopHTMLAudioElement(audioObject);
+      if (typeof window !== "undefined" && window.playing_audio) {
+        window.playing_audio = window.playing_audio.filter(
+          (entry) => entry !== cancel,
+        );
+      }
+      if (cancelPlaybackRef.current === cancel) {
+        cancelPlaybackRef.current = null;
+      }
+      setAudioRange(99999);
+    };
+
+    // Register cancel BEFORE async cache lookup & play() so closing or
+    // navigating away mid-load immediately aborts playback.
+    unregisterLifecycle = registerStoryAudioStopper(cancel);
+    if (typeof window !== "undefined") {
+      window.playing_audio?.push(cancel);
+    }
+    cancelPlaybackRef.current = cancel;
 
     try {
       let playUrl = audio.url;
@@ -74,6 +144,11 @@ export default function useAudio(
         }
       }
 
+      if (cancelled || generation !== playbackGenerationRef.current) {
+        stopHTMLAudioElement(audioObject);
+        return;
+      }
+
       const audioUrl =
         playUrl.startsWith("blob") ||
         playUrl.startsWith("http") ||
@@ -86,38 +161,30 @@ export default function useAudio(
       audioObject.load();
       audioObject.currentTime = 0;
       await audioObject.play();
+
+      if (cancelled || generation !== playbackGenerationRef.current) {
+        stopHTMLAudioElement(audioObject);
+        return;
+      }
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") {
+        cancel();
         return;
       }
       autoplayRequestRef.current = null;
+      cancel();
       console.error("Failed to play audio:", e);
       return;
     }
     autoplayRequestRef.current = null;
 
-    const timeouts: number[] = [];
-    let completionTimeout: number | undefined;
-
-    const clearScheduledUpdates = () => {
-      timeouts.forEach(clearTimeout);
-      timeouts.length = 0;
-      if (completionTimeout !== undefined) {
-        clearTimeout(completionTimeout);
-        completionTimeout = undefined;
-      }
-    };
-
-    const completePlayback = () => {
-      clearScheduledUpdates();
-      setAudioRange(9999);
-    };
-
     // Set up keypoint timeouts (if available for word highlighting)
     getPlayableKeypoints(audio.keypoints, audioObject.duration).forEach(
       (keypoint) => {
         const timeout = window.setTimeout(() => {
-          setAudioRange(keypoint.rangeEnd);
+          if (!cancelled && generation === playbackGenerationRef.current) {
+            setAudioRange(keypoint.rangeEnd);
+          }
         }, keypoint.audioStart);
         timeouts.push(timeout);
       },
@@ -132,17 +199,6 @@ export default function useAudio(
     }
 
     audioObject.addEventListener("ended", completePlayback, { once: true });
-
-    // Cleanup function
-    const cancel = () => {
-      clearScheduledUpdates();
-      setAudioRange(99999);
-      audioObject.removeEventListener("ended", completePlayback);
-      audioObject.pause();
-    };
-
-    window.playing_audio?.push(cancel);
-    cancelPlaybackRef.current = cancel;
 
     return cancel;
   }, [audio, enabled]);
@@ -167,31 +223,21 @@ export default function useAudio(
       return;
     }
 
-    playAudio();
+    void playAudio();
 
     return () => {
-      // Clean up any pending timeouts if component unmounts
-      if (window.playing_audio?.length) {
-        window.playing_audio.forEach((cancel) => cancel());
-      }
+      cancelPlaybackRef.current?.();
     };
   }, [active, element.type, enabled, playAudio]);
 
   // Navigating away keeps the page mounted but hidden (Cache Components
-  // Activity), so stop playback explicitly when effects are cleaned up.
+  // Activity), so stop playback and rewind explicitly when effects clean up.
   React.useEffect(() => {
-    const audioObject = ref.current;
+    const mountedAudio = ref.current;
     return () => {
-      // Only this line's playback; other lines may still be playing.
-      const cancel = cancelPlaybackRef.current;
-      if (cancel) {
-        cancel();
-        window.playing_audio = window.playing_audio?.filter(
-          (entry) => entry !== cancel,
-        );
-        cancelPlaybackRef.current = null;
-      }
-      audioObject?.pause();
+      playbackGenerationRef.current += 1;
+      cancelPlaybackRef.current?.();
+      stopHTMLAudioElement(ref.current ?? mountedAudio);
     };
   }, []);
 

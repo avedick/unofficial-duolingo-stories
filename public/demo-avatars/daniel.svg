@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Daniel">
+  <defs>
+    <clipPath id="daniel-circle">
+      <circle cx="50" cy="50" r="48" />
+    </clipPath>
+  </defs>
+  <circle cx="50" cy="50" r="48" fill="#ddf4ff" stroke="#84d8ff" stroke-width="3" />
+  <g clip-path="url(#daniel-circle)">
+    <path d="M18 102 C18 78 32 70 50 70 C68 70 82 78 82 102 Z" fill="#1cb0f6" />
+    <path d="M39 70 L50 81 L61 70 Z" fill="#ffffff" />
+    <rect x="43" y="59" width="14" height="14" rx="6" fill="#e5a373" />
+    <circle cx="27" cy="46" r="5.5" fill="#e5a373" />
+    <circle cx="73" cy="46" r="5.5" fill="#e5a373" />
+    <rect x="28" y="23" width="44" height="44" rx="20" fill="#f3b689" />
+    <path d="M26 39 C26 21 37 14 51 14 C65 14 75 22 74 39 C70 30 63 26 51 26 C39 26 31 30 26 39 Z" fill="#3b2a22" />
+    <path d="M35 20 C42 15 58 15 65 22 C58 20 44 21 35 26 Z" fill="#4f392e" />
+    <rect x="35" y="38" width="8" height="2.8" rx="1.4" fill="#3b2a22" />
+    <rect x="57" y="38" width="8" height="2.8" rx="1.4" fill="#3b2a22" />
+    <circle cx="39" cy="45.5" r="3.2" fill="#231f20" />
+    <circle cx="61" cy="45.5" r="3.2" fill="#231f20" />
+    <circle cx="40.1" cy="44.4" r="1" fill="#ffffff" />
+    <circle cx="62.1" cy="44.4" r="1" fill="#ffffff" />
+    <path d="M48.5 47 L46.8 52.2 C46.5 53.1 47.2 54 48.2 54 L51.5 54" fill="none" stroke="#cf8c5e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M42 58.5 Q50 64.5 58 58.5" fill="none" stroke="#7a3e26" stroke-width="2.8" stroke-linecap="round" />
+  </g>
+</svg>

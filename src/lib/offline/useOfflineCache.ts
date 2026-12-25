@@ -1,8 +1,12 @@
-import { useEffect, useState, useCallback, useRef } from "react";
-import type { CachedStoryData } from "./db";
-import { getStoryCacheDB } from "./db";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type CachedStoryData,
+  getStoryCacheDB,
+  OFFLINE_CACHE_EVENT,
+  OFFLINE_QUEUE_EVENT,
+  type PendingOperation,
+} from "./db";
 import { flushPendingQueue } from "./pendingQueue";
-import type { PendingOperation } from "./db";
 
 /**
  * Hook to cache and retrieve story data.
@@ -114,11 +118,20 @@ export function useProgressCache(
 
     loadLocalProgress();
 
+    if (typeof window !== "undefined") {
+      window.addEventListener(OFFLINE_QUEUE_EVENT, loadLocalProgress);
+      window.addEventListener(OFFLINE_CACHE_EVENT, loadLocalProgress);
+      window.addEventListener("pageshow", loadLocalProgress);
+    }
+
     return () => {
       cancelled = true;
+      if (typeof window !== "undefined") {
+        window.removeEventListener(OFFLINE_QUEUE_EVENT, loadLocalProgress);
+        window.removeEventListener(OFFLINE_CACHE_EVENT, loadLocalProgress);
+        window.removeEventListener("pageshow", loadLocalProgress);
+      }
     };
-    // Intentionally runs once per courseShort — online/offline transitions
-    // don't reload local progress (it doesn't change without user action).
   }, [courseShort]);
 
   // Merge local and server progress (union)

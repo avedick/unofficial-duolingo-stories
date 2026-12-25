@@ -21,3 +21,14 @@ export function playSoundEffect(name: SoundEffectName) {
   audio.currentTime = 0;
   void audio.play().catch(() => {});
 }
+
+export function stopAllSoundEffects() {
+  for (const audio of audioCache.values()) {
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // Ignore media reset errors on detached audio elements
+    }
+  }
+}

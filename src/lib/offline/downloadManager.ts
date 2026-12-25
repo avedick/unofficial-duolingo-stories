@@ -13,6 +13,124 @@ export const AUDIO_CACHE_NAME = "audio-v7";
 const NEXT_STATIC_ASSET_RE = /\/_next\/static\/[^"'\s<>\\]+/g;
 const LOCAL_DEMO_AUDIO_RE = /\/demo-audio\/[^"'\s<>\\]+\.mp3/g;
 
+function normalizeExtractedStaticAssetPath(rawPath: string): string {
+  let cleaned = rawPath.replace(/[;,]+$/, "");
+  while (cleaned.endsWith(")")) {
+    const opens = (cleaned.match(/\(/g) ?? []).length;
+    const closes = (cleaned.match(/\)/g) ?? []).length;
+    if (closes > opens) {
+      cleaned = cleaned.slice(0, -1);
+    } else {
+      break;
+    }
+  }
+  return cleaned;
+}
+
+async function warmPageHtmlAndStaticAssets(
+  pagePath: string,
+  storyCache: Cache | null,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (storyCache) {
+    const existingPage = await storyCache.match(pagePath);
+    if (existingPage) return;
+  }
+
+  const response = await fetchWithTimeout(pagePath, timeoutMs, signal, {
+    credentials: "same-origin",
+    headers: { Accept: "text/html" },
+  });
+
+  if (!response.ok || response.redirected) {
+    return;
+  }
+
+  if (!storyCache) {
+    return;
+  }
+
+  await storyCache.put(pagePath, response.clone());
+
+  const html = await response.text();
+  const assetMatches = (html.match(NEXT_STATIC_ASSET_RE) ?? []).map(
+    normalizeExtractedStaticAssetPath,
+  );
+  const uniqueAssets = Array.from(new Set(assetMatches)).filter(Boolean);
+  if (uniqueAssets.length > 0) {
+    const staticCache = await caches.open(NEXT_STATIC_CACHE_NAME);
+    await Promise.allSettled(
+      uniqueAssets.map(async (assetPath) => {
+        if (signal?.aborted) return;
+        const existing = await staticCache.match(assetPath);
+        if (existing) return;
+        const assetRes = await fetchWithTimeout(assetPath, timeoutMs, signal, {
+          credentials: "same-origin",
+        });
+        if (assetRes.ok) {
+          await staticCache.put(assetPath, assetRes);
+        }
+      }),
+    );
+  }
+
+  const localAudioMatches = html.match(LOCAL_DEMO_AUDIO_RE) ?? [];
+  const uniqueLocalAudio = Array.from(new Set(localAudioMatches));
+  if (uniqueLocalAudio.length > 0) {
+    const audioCache = await caches.open(AUDIO_CACHE_NAME);
+    await Promise.allSettled(
+      uniqueLocalAudio.map(async (audioPath) => {
+        if (signal?.aborted) return;
+        const existing = await audioCache.match(audioPath);
+        if (existing) return;
+        const audioRes = await fetchWithTimeout(audioPath, timeoutMs, signal, {
+          credentials: "same-origin",
+        });
+        if (audioRes.ok) {
+          await audioCache.put(audioPath, audioRes);
+        }
+      }),
+    );
+  }
+}
+
+/**
+ * Best-effort warmup of `/story/${storyId}/auto_play` HTML and its JS/CSS chunks
+ * so offline navigation in Listening mode renders the full `StoryAutoPlay` UI
+ * instead of falling back to `OFFLINE_SHELL`. Never throws on failure.
+ */
+export async function warmStoryAutoPlayCache(
+  storyId: number,
+  timeoutMs: number = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
+  const canUseCacheStorage = typeof caches !== "undefined";
+  const hasServiceWorker =
+    typeof navigator !== "undefined" &&
+    "serviceWorker" in navigator &&
+    Boolean(navigator.serviceWorker?.controller);
+
+  if (!canUseCacheStorage && !hasServiceWorker) {
+    return;
+  }
+
+  try {
+    const storyCache = canUseCacheStorage
+      ? await caches.open(STORY_PAGES_CACHE_NAME)
+      : null;
+    await warmPageHtmlAndStaticAssets(
+      `/story/${storyId}/auto_play`,
+      storyCache,
+      timeoutMs,
+      signal,
+    );
+  } catch {
+    // Best-effort: failure or absence of auto_play must never fail story/MP3 download
+  }
+}
+
 export function formatDownloadError(error: unknown): string {
   if (
     error &&
@@ -118,9 +236,10 @@ export async function fetchStoryData(
 }
 
 /**
- * Warms the Service Worker `story-pages-v6` HTML cache and `next-static-v6`
- * JS/CSS chunks for `/story/${storyId}` so a story downloaded from a course
- * page opens offline in the full React StoryReader instead of OFFLINE_SHELL.
+ * Warms the Service Worker `story-pages-v7` HTML cache and `next-static-v7`
+ * JS/CSS chunks for `/story/${storyId}` (and best-effort `/story/${storyId}/auto_play`)
+ * so a story downloaded from a course page opens offline in both normal mode
+ * and Listening mode instead of `OFFLINE_SHELL`.
  */
 export async function warmStoryPageCache(
   storyId: number,
@@ -137,78 +256,32 @@ export async function warmStoryPageCache(
     return;
   }
 
-  const pagePath = `/story/${storyId}`;
   const storyCache = canUseCacheStorage
     ? await caches.open(STORY_PAGES_CACHE_NAME)
     : null;
-  if (storyCache) {
-    const existingPage = await storyCache.match(pagePath);
-    if (existingPage) return;
-  }
 
-  const response = await fetchWithTimeout(pagePath, timeoutMs, signal, {
-    credentials: "same-origin",
-    headers: { Accept: "text/html" },
-  });
+  await warmPageHtmlAndStaticAssets(
+    `/story/${storyId}`,
+    storyCache,
+    timeoutMs,
+    signal,
+  );
 
-  if (!response.ok || response.redirected) {
-    return;
-  }
+  if (signal?.aborted) return;
 
-  if (!storyCache) {
-    return;
-  }
-
-  await storyCache.put(pagePath, response.clone());
-
-  const html = await response.text();
-  const assetMatches = html.match(NEXT_STATIC_ASSET_RE) ?? [];
-  const uniqueAssets = Array.from(new Set(assetMatches));
-  if (uniqueAssets.length > 0) {
-    const staticCache = await caches.open(NEXT_STATIC_CACHE_NAME);
-    await Promise.allSettled(
-      uniqueAssets.map(async (assetPath) => {
-        if (signal?.aborted) return;
-        const existing = await staticCache.match(assetPath);
-        if (existing) return;
-        const assetRes = await fetchWithTimeout(assetPath, timeoutMs, signal, {
-          credentials: "same-origin",
-        });
-        if (assetRes.ok) {
-          await staticCache.put(assetPath, assetRes);
-        }
-      }),
-    );
-  }
-
-  const localAudioMatches = html.match(LOCAL_DEMO_AUDIO_RE) ?? [];
-  const uniqueLocalAudio = Array.from(new Set(localAudioMatches));
-  if (uniqueLocalAudio.length > 0) {
-    const audioCache = await caches.open(AUDIO_CACHE_NAME);
-    await Promise.allSettled(
-      uniqueLocalAudio.map(async (audioPath) => {
-        if (signal?.aborted) return;
-        const existing = await audioCache.match(audioPath);
-        if (existing) return;
-        const audioRes = await fetchWithTimeout(audioPath, timeoutMs, signal, {
-          credentials: "same-origin",
-        });
-        if (audioRes.ok) {
-          await audioCache.put(audioPath, audioRes);
-        }
-      }),
-    );
-  }
+  await warmStoryAutoPlayCache(storyId, timeoutMs, signal);
 }
 
 /**
- * Best-effort removal of a story's cached HTML page from `story-pages-v6`.
+ * Best-effort removal of a story's cached HTML pages (`/story/:id` and
+ * `/story/:id/auto_play`) from `story-pages-v7`.
  */
 export async function removeCachedStoryPage(storyId: number): Promise<void> {
   if (typeof caches === "undefined") return;
   try {
     const storyCache = await caches.open(STORY_PAGES_CACHE_NAME);
     await storyCache.delete(`/story/${storyId}`);
+    await storyCache.delete(`/story/${storyId}/auto_play`);
   } catch {
     // Ignore CacheStorage errors in restricted contexts
   }

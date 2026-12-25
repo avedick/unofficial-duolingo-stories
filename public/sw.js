@@ -28,10 +28,14 @@ const STATIC_IMAGE_RE = /\.(?:svg|png|jpe?g|webp|gif|ico|avif)$/i;
 const STATIC_AUDIO_RE = /\.(?:mp3|wav|ogg|m4a)$/i;
 const NEXT_STATIC_ASSET_RE = /\/_next\/static\/[^"'\s<>\\]+/g;
 const PRECACHE_IMAGES = [
+  "/favicon.ico",
   "/Duostories.svg",
+  "/demo-avatars/daniel.svg",
   "/badges/app-store-badge.svg",
   "/badges/google-play-badge.png",
 ];
+const FALLBACK_FAVICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#58cc02"/><circle cx="16" cy="16" r="7" fill="#fff"/></svg>';
 const PRECACHE_STATIC = ["/darklight.js"];
 const PRECACHE_AUDIO = [
   "/sound_done.mp3",
@@ -410,6 +414,18 @@ self.addEventListener("fetch", (event) => {
     host === "stories-cdn.duolingo.com" ||
     host === "d35aaqx5ub95lt.cloudfront.net"
   ) {
+    if (pathname.includes("547791b824e6c7c17c9ed30c66c8e0f1c1d3d1b7")) {
+      event.respondWith(
+        cacheFirst(
+          event,
+          new Request(
+            new URL("/demo-avatars/daniel.svg", self.location.origin),
+          ),
+          CACHE_NAMES.images,
+        ),
+      );
+      return;
+    }
     event.respondWith(
       staleWhileRevalidate(event, request, CACHE_NAMES.illustrations),
     );
@@ -426,6 +442,38 @@ async function fromCache(requestOrUrl, cacheName) {
       }
       return exact;
     }
+
+    const rawUrl =
+      typeof requestOrUrl === "string"
+        ? requestOrUrl
+        : requestOrUrl && typeof requestOrUrl.url === "string"
+          ? requestOrUrl.url
+          : "";
+    const parsedUrl = rawUrl
+      ? new URL(rawUrl, self.location?.origin || "https://duostories.org")
+      : null;
+
+    if (cacheName === CACHE_NAMES.images && parsedUrl) {
+      if (parsedUrl.pathname !== "/_next/image") {
+        const variedImg = await cache.match(requestOrUrl, { ignoreVary: true });
+        if (
+          variedImg &&
+          !isIncompatibleOpaqueResponse(requestOrUrl, variedImg)
+        ) {
+          return variedImg;
+        }
+      }
+      if (parsedUrl.pathname === "/favicon.ico") {
+        const byPath = await cache.match("/favicon.ico", {
+          ignoreSearch: true,
+          ignoreVary: true,
+        });
+        if (byPath && !isIncompatibleOpaqueResponse(requestOrUrl, byPath)) {
+          return byPath;
+        }
+      }
+    }
+
     if (
       cacheName === CACHE_NAMES.storyPages ||
       cacheName === CACHE_NAMES.coursePages ||
@@ -434,6 +482,16 @@ async function fromCache(requestOrUrl, cacheName) {
       const varied = await cache.match(requestOrUrl, { ignoreVary: true });
       if (varied && !isIncompatibleOpaqueResponse(requestOrUrl, varied)) {
         return varied;
+      }
+      if (parsedUrl && parsedUrl.origin === self.location.origin) {
+        const cleanPath = parsedUrl.pathname.replace(/\/+$/, "") || "/";
+        const byCleanPath = await cache.match(cleanPath, { ignoreVary: true });
+        if (
+          byCleanPath &&
+          !isIncompatibleOpaqueResponse(requestOrUrl, byCleanPath)
+        ) {
+          return byCleanPath;
+        }
       }
     }
     return undefined;
@@ -496,6 +554,25 @@ async function cacheFirst(event, request, cacheName) {
     }
     return response;
   } catch {
+    try {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/favicon.ico") {
+        const logoFallback = await fromCache(
+          "/Duostories.svg",
+          CACHE_NAMES.images,
+        );
+        if (logoFallback) return logoFallback;
+        return new Response(FALLBACK_FAVICON_SVG, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/svg+xml",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+    } catch {
+      // Ignore URL parsing issues
+    }
     return new Response("Service Unavailable: Offline", { status: 502 });
   }
 }

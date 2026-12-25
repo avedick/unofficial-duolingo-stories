@@ -12,6 +12,8 @@ import Switch from "@/components/ui/switch";
 import { authClient } from "@/lib/auth-client";
 import { hasNoAudioCourseTag } from "@/lib/course-tags";
 import get_localisation_func from "@/lib/get_localisation_func";
+import { getStoryCacheDB } from "@/lib/offline/db";
+import { warmStoryAutoPlayCache } from "@/lib/offline/downloadManager";
 import { useProgressCache } from "@/lib/offline/useOfflineCache";
 import Header from "../header";
 import CourseInterestCard from "./course_interest_card";
@@ -271,6 +273,30 @@ export default function CoursePageClient({
       window.removeEventListener("offline", handleOffline);
     };
   }, []);
+
+  // Ensure `/story/:id/auto_play` is warmed in CacheStorage for any stories
+  // that were already downloaded earlier when Listening mode is active online.
+  React.useEffect(() => {
+    if (!isOnline || !listeningMode || !course?.stories?.length) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const db = getStoryCacheDB();
+        for (const s of course.stories) {
+          if (cancelled) break;
+          const cachedMeta = await db.getStoryMeta(s.id);
+          if (cachedMeta) {
+            await warmStoryAutoPlayCache(s.id);
+          }
+        }
+      } catch {
+        // Best-effort background warmup
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [course?.stories, isOnline, listeningMode]);
 
   const doneStoryIds = useQuery(
     api.storyDone.getDoneStoryIdsForCurrentUserInCourse,

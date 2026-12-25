@@ -138,7 +138,7 @@ describe("offlineSync: recordSyncCheckpoint & version conflict control", () => {
     expect(after.syncVersion).toBe(3);
   });
 
-  test("rejects stale expectedSyncVersion on recordSyncCheckpoint", async () => {
+  test("returns conflict flag and authoritative syncVersion on stale expectedSyncVersion without throwing", async () => {
     const t = createConvexTest();
 
     await t.mutation(api.offlineSync.registerDevice, {
@@ -146,17 +146,66 @@ describe("offlineSync: recordSyncCheckpoint & version conflict control", () => {
       userAgent: "agent",
       storageVersion: 1,
     });
-    await t.mutation(api.offlineSync.recordSyncCheckpoint, {
+    const advanced = await t.mutation(api.offlineSync.recordSyncCheckpoint, {
       deviceId: "device-1",
       expectedSyncVersion: 1,
+    });
+    expect(advanced).toEqual({ syncVersion: 2, conflict: false });
+
+    const conflicted = await t.mutation(api.offlineSync.recordSyncCheckpoint, {
+      deviceId: "device-1",
+      expectedSyncVersion: 1,
+    });
+    expect(conflicted).toEqual({ syncVersion: 2, conflict: true });
+
+    // Retry with authoritative version succeeds cleanly
+    const retried = await t.mutation(api.offlineSync.recordSyncCheckpoint, {
+      deviceId: "device-1",
+      expectedSyncVersion: conflicted.syncVersion,
+    });
+    expect(retried).toEqual({ syncVersion: 3, conflict: false });
+  });
+
+  test("rejects invalid deviceId, storageVersion, cachedTotalBytes, and expectedSyncVersion", async () => {
+    const t = createConvexTest();
+
+    await expect(
+      t.mutation(api.offlineSync.registerDevice, {
+        deviceId: "   ",
+        userAgent: "agent",
+        storageVersion: 1,
+      }),
+    ).rejects.toThrow(/Invalid deviceId/i);
+
+    await expect(
+      t.mutation(api.offlineSync.registerDevice, {
+        deviceId: "device-valid",
+        userAgent: "agent",
+        storageVersion: 0,
+      }),
+    ).rejects.toThrow(/Invalid storageVersion/i);
+
+    await t.mutation(api.offlineSync.registerDevice, {
+      deviceId: "device-valid",
+      userAgent: "agent",
+      storageVersion: 1,
     });
 
     await expect(
       t.mutation(api.offlineSync.recordSyncCheckpoint, {
-        deviceId: "device-1",
-        expectedSyncVersion: 1,
+        deviceId: "device-valid",
+        expectedSyncVersion: -1,
       }),
-    ).rejects.toThrow(/Sync version conflict/i);
+    ).rejects.toThrow(/Invalid expectedSyncVersion/i);
+
+    await expect(
+      t.mutation(api.offlineSync.syncDeviceOfflineContent, {
+        deviceId: "device-valid",
+        cachedStoryIds: [99999],
+        cachedCourseShorts: ["test-es-test-en"],
+        cachedTotalBytes: -50,
+      }),
+    ).rejects.toThrow(/Invalid cachedTotalBytes/i);
   });
 
   test("throws for non-existent device", async () => {
@@ -528,5 +577,11 @@ describe("offlineSync: getDeltaSince & seedOfflineDemoStories", () => {
     expect(
       header100000.learningLanguageTitleContent?.audio?.keypoints?.length,
     ).toBeGreaterThan(0);
+
+    const danielLine = story100000!.elements.find(
+      (el: { line?: { characterName?: string } }) =>
+        el.line?.characterName === "Daniel",
+    ) as { line?: { avatarUrl?: string } } | undefined;
+    expect(danielLine?.line?.avatarUrl).toBe("/demo-avatars/daniel.svg");
   });
 });

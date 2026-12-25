@@ -17,6 +17,16 @@ import {
 import { cn } from "@/lib/utils";
 import { getStoryLineDirection } from "./text-direction";
 
+const BROKEN_DANIEL_AVATAR_HASH = "547791b824e6c7c17c9ed30c66c8e0f1c1d3d1b7";
+const FALLBACK_DANIEL_AVATAR_URL = "/demo-avatars/daniel.svg";
+
+function resolveCharacterAvatarUrl(avatarUrl: string): string {
+  if (avatarUrl.includes(BROKEN_DANIEL_AVATAR_HASH)) {
+    return FALLBACK_DANIEL_AVATAR_URL;
+  }
+  return avatarUrl;
+}
+
 function StoryTextLine({
   active,
   element,
@@ -146,7 +156,14 @@ function StoryTextLine({
               compact && "mr-3 h-10 w-10 flex-[0_0_40px]",
               isRtl && "mr-0 ml-3 scale-x-[-1]",
             )}
-            src={element.line.avatarUrl}
+            src={resolveCharacterAvatarUrl(element.line.avatarUrl)}
+            onError={(event) => {
+              if (
+                !event.currentTarget.src.endsWith(FALLBACK_DANIEL_AVATAR_URL)
+              ) {
+                event.currentTarget.src = FALLBACK_DANIEL_AVATAR_URL;
+              }
+            }}
             alt="head"
           />
         ) : null}

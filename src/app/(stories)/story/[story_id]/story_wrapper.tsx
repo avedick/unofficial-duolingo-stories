@@ -1,7 +1,7 @@
 "use client";
 import { api } from "@convex/_generated/api";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import posthog from "posthog-js";
 import React from "react";
 import { StoryData } from "@/app/(stories)/story/[story_id]/getStory";
@@ -18,6 +18,7 @@ import {
   identifyPostHogUser,
   type PostHogUser,
 } from "@/lib/posthog-user";
+import { stopAllStoryAudio } from "@/lib/story-audio-lifecycle";
 import {
   HIDE_STORY_QUESTIONS_COOKIE,
   isStoryQuestionsDisabled,
@@ -70,6 +71,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   const navigationMode = useNavigationMode();
   const [mode] = React.useState(navigationMode);
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const convexAuth = useConvexAuth();
   const recordStoryDone = useMutation(api.storyDone.recordStoryDone);
@@ -107,12 +109,27 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     };
   }, []);
 
-  // Revoke any offline audio blob URLs on unmount to avoid memory leaks
+  // Stop active audio and revoke offline audio blob URLs on unmount, browser
+  // Back/Forward, page unload, or route transition (Next.js <Activity>).
   React.useEffect(() => {
+    const handleHistoryOrUnload = () => {
+      stopAllStoryAudio();
+    };
+    window.addEventListener("popstate", handleHistoryOrUnload);
+    window.addEventListener("pagehide", handleHistoryOrUnload);
     return () => {
+      window.removeEventListener("popstate", handleHistoryOrUnload);
+      window.removeEventListener("pagehide", handleHistoryOrUnload);
+      stopAllStoryAudio();
       getAudioCache().cleanup();
     };
   }, []);
+
+  React.useEffect(() => {
+    if (pathname && pathname !== `/story/${story.id}`) {
+      stopAllStoryAudio();
+    }
+  }, [pathname, story.id]);
 
   const normalizedStory = React.useMemo(
     () => normalizeStoryHeader(story),
@@ -254,6 +271,7 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   }
 
   async function goToOverview() {
+    stopAllStoryAudio();
     try {
       await completeStoryOnce();
     } catch (error) {
@@ -264,12 +282,14 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
   }
 
   function navigateToOverview() {
+    stopAllStoryAudio();
     const setHash =
       effectiveStory.set_id > 0 ? `#${effectiveStory.set_id}` : "";
     router.push(`/${effectiveStory.course_short}${setHash}`);
   }
 
   async function onEnd() {
+    stopAllStoryAudio();
     const didComplete = await completeStoryOnce();
     if (!didComplete) return;
     if (showNextStoryAction && nextStep?.nextStoryId) {

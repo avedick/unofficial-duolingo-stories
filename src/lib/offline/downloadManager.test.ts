@@ -473,3 +473,70 @@ test("downloadStoryForOffline completes over slow delayed connection within time
     globalThis.fetch = originalFetch;
   }
 });
+
+test("downloadStoryForOffline warms /story/:id/auto_play HTML and chunks best-effort and cleans both on remove", async () => {
+  const db = getStoryCacheDB();
+  const story = makeStory(805, ["audio/805/1.mp3"]);
+  const originalFetch = globalThis.fetch;
+  const prevCaches = (globalThis as Record<string, unknown>).caches;
+  const fakeCaches = createFakeCacheStorage();
+  (globalThis as Record<string, unknown>).caches = fakeCaches;
+
+  const readerChunk =
+    "/_next/static/chunks/src_app_(stories)_story_%5Bstory_id%5D_page_1111.js";
+  const autoPlayChunk =
+    "/_next/static/chunks/src_app_(stories)_story_%5Bstory_id%5D_auto_play_page_2222.js";
+
+  globalThis.fetch = async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === `${BLOB_PUBLIC_BASE}audio/805/1.mp3`) {
+      return new Response(new Uint8Array(64), {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" },
+      });
+    }
+    if (url === "/story/805") {
+      return new Response(
+        `<!DOCTYPE html><html><head><script src="${readerChunk}"></script></head><body>Reader</body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    if (url === "/story/805/auto_play") {
+      return new Response(
+        `<!DOCTYPE html><html><head><script src="${autoPlayChunk}"></script></head><body>AutoPlay</body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    if (url === readerChunk || url === autoPlayChunk) {
+      return new Response("console.log('chunk');", {
+        status: 200,
+        headers: { "content-type": "application/javascript" },
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    await downloadStoryForOffline({
+      db,
+      storyId: 805,
+      courseShort: "es-en",
+      storyData: story,
+    });
+
+    const storyPagesBucket = fakeCaches.buckets.get(STORY_PAGES_CACHE_NAME);
+    assert.equal(storyPagesBucket?.has("/story/805"), true);
+    assert.equal(storyPagesBucket?.has("/story/805/auto_play"), true);
+
+    const staticBucket = fakeCaches.buckets.get(NEXT_STATIC_CACHE_NAME);
+    assert.equal(staticBucket?.has(readerChunk), true);
+    assert.equal(staticBucket?.has(autoPlayChunk), true);
+
+    await removeCachedStoryPage(805);
+    assert.equal(storyPagesBucket?.has("/story/805"), false);
+    assert.equal(storyPagesBucket?.has("/story/805/auto_play"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    (globalThis as Record<string, unknown>).caches = prevCaches;
+  }
+});
