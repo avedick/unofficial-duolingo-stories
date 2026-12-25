@@ -6,10 +6,12 @@ import {
 } from "./db";
 
 export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30_000;
-export const STORY_PAGES_CACHE_NAME = "story-pages-v6";
-export const NEXT_STATIC_CACHE_NAME = "next-static-v6";
+export const STORY_PAGES_CACHE_NAME = "story-pages-v7";
+export const NEXT_STATIC_CACHE_NAME = "next-static-v7";
+export const AUDIO_CACHE_NAME = "audio-v7";
 
 const NEXT_STATIC_ASSET_RE = /\/_next\/static\/[^"'\s<>\\]+/g;
+const LOCAL_DEMO_AUDIO_RE = /\/demo-audio\/[^"'\s<>\\]+\.mp3/g;
 
 export function formatDownloadError(error: unknown): string {
   if (
@@ -162,22 +164,41 @@ export async function warmStoryPageCache(
   const html = await response.text();
   const assetMatches = html.match(NEXT_STATIC_ASSET_RE) ?? [];
   const uniqueAssets = Array.from(new Set(assetMatches));
-  if (uniqueAssets.length === 0) return;
+  if (uniqueAssets.length > 0) {
+    const staticCache = await caches.open(NEXT_STATIC_CACHE_NAME);
+    await Promise.allSettled(
+      uniqueAssets.map(async (assetPath) => {
+        if (signal?.aborted) return;
+        const existing = await staticCache.match(assetPath);
+        if (existing) return;
+        const assetRes = await fetchWithTimeout(assetPath, timeoutMs, signal, {
+          credentials: "same-origin",
+        });
+        if (assetRes.ok) {
+          await staticCache.put(assetPath, assetRes);
+        }
+      }),
+    );
+  }
 
-  const staticCache = await caches.open(NEXT_STATIC_CACHE_NAME);
-  await Promise.allSettled(
-    uniqueAssets.map(async (assetPath) => {
-      if (signal?.aborted) return;
-      const existing = await staticCache.match(assetPath);
-      if (existing) return;
-      const assetRes = await fetchWithTimeout(assetPath, timeoutMs, signal, {
-        credentials: "same-origin",
-      });
-      if (assetRes.ok) {
-        await staticCache.put(assetPath, assetRes);
-      }
-    }),
-  );
+  const localAudioMatches = html.match(LOCAL_DEMO_AUDIO_RE) ?? [];
+  const uniqueLocalAudio = Array.from(new Set(localAudioMatches));
+  if (uniqueLocalAudio.length > 0) {
+    const audioCache = await caches.open(AUDIO_CACHE_NAME);
+    await Promise.allSettled(
+      uniqueLocalAudio.map(async (audioPath) => {
+        if (signal?.aborted) return;
+        const existing = await audioCache.match(audioPath);
+        if (existing) return;
+        const audioRes = await fetchWithTimeout(audioPath, timeoutMs, signal, {
+          credentials: "same-origin",
+        });
+        if (audioRes.ok) {
+          await audioCache.put(audioPath, audioRes);
+        }
+      }),
+    );
+  }
 }
 
 /**
@@ -200,8 +221,15 @@ async function downloadAndCacheAudioTrack(
   signal?: AbortSignal,
 ): Promise<void> {
   const fetchUrl = resolveAudioNetworkUrl(rawUrl);
-  const response = await fetchWithTimeout(fetchUrl, timeoutMs, signal);
-  if (!response.ok) {
+  const isCrossOrigin =
+    fetchUrl.startsWith("http://") || fetchUrl.startsWith("https://");
+  const response = await fetchWithTimeout(
+    fetchUrl,
+    timeoutMs,
+    signal,
+    isCrossOrigin ? { mode: "cors", credentials: "omit" } : undefined,
+  );
+  if (!response.ok || response.type === "opaque") {
     throw new Error(
       `Failed to download audio (status ${response.status}) — check your connection.`,
     );

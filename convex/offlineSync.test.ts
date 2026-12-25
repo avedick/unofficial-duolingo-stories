@@ -504,5 +504,29 @@ describe("offlineSync: getDeltaSince & seedOfflineDemoStories", () => {
         (el: { type?: string }) => el.type === "MULTIPLE_CHOICE",
       ),
     ).toBe(true);
+
+    const header99999 = story99999!.elements[0] as {
+      learningLanguageTitleContent?: {
+        audio?: { url?: string; keypoints?: Array<{ rangeEnd: number }> };
+      };
+    };
+    expect(header99999.learningLanguageTitleContent?.audio?.url).toBe(
+      "/demo-audio/99999/0-header.mp3",
+    );
+    expect(
+      header99999.learningLanguageTitleContent?.audio?.keypoints?.length,
+    ).toBeGreaterThan(0);
+
+    const header100000 = story100000!.elements[0] as {
+      learningLanguageTitleContent?: {
+        audio?: { url?: string; keypoints?: Array<{ rangeEnd: number }> };
+      };
+    };
+    expect(header100000.learningLanguageTitleContent?.audio?.url).toBe(
+      "/demo-audio/100000/0-header.mp3",
+    );
+    expect(
+      header100000.learningLanguageTitleContent?.audio?.keypoints?.length,
+    ).toBeGreaterThan(0);
   });
 });

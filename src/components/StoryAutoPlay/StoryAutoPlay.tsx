@@ -80,6 +80,7 @@ type StitchedAudioManifest = {
 function toAbsoluteAudioUrl(url: string): string | null {
   if (url.startsWith("blob:")) return url;
   if (/^https?:\/\//.test(url)) return url;
+  if (url.startsWith("/")) return url;
   return `${BLOB_PUBLIC_BASE}${url.replace(/^\/+/, "")}`;
 }
 

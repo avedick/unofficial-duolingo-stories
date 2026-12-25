@@ -1,8 +1,8 @@
 import React from "react";
 import type {
-  StoryElementLine,
-  StoryElementHeader,
   Audio,
+  StoryElementHeader,
+  StoryElementLine,
 } from "@/components/editor/story/syntax_parser_types";
 import { getAudioCache } from "@/lib/offline/audioCache";
 
@@ -75,7 +75,9 @@ export default function useAudio(
       }
 
       const audioUrl =
-        playUrl.startsWith("blob") || playUrl.startsWith("http")
+        playUrl.startsWith("blob") ||
+        playUrl.startsWith("http") ||
+        playUrl.startsWith("/")
           ? playUrl
           : `https://ptoqrnbx8ghuucmt.public.blob.vercel-storage.com/${playUrl}`;
 
@@ -198,7 +200,9 @@ export default function useAudio(
   }
 
   const audioUrl =
-    audio.url.startsWith("blob") || audio.url.startsWith("http")
+    audio.url.startsWith("blob") ||
+    audio.url.startsWith("http") ||
+    audio.url.startsWith("/")
       ? audio.url
       : `https://ptoqrnbx8ghuucmt.public.blob.vercel-storage.com/${audio.url}`;
 

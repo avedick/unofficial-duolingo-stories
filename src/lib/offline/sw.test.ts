@@ -116,9 +116,40 @@ function getRouteStrategy(
 
 function isCacheableDocumentResponse(res: {
   ok: boolean;
+  status?: number;
   redirected: boolean;
+  type?: ResponseType;
 }): boolean {
-  return Boolean(res && res.ok && !res.redirected);
+  return Boolean(
+    res &&
+      res.ok &&
+      (res.status ?? 200) === 200 &&
+      !res.redirected &&
+      res.type !== "opaque",
+  );
+}
+
+function isCacheableResponse(
+  res: { ok: boolean; status: number; type: ResponseType },
+  cacheName: string,
+): boolean {
+  if (!res) return false;
+  if (res.type === "opaque") {
+    return cacheName === "illustrations";
+  }
+  return Boolean(res.ok && res.status === 200);
+}
+
+function isIncompatibleOpaqueResponse(
+  request: { mode: RequestMode },
+  response: { type: ResponseType },
+): boolean {
+  return Boolean(
+    response &&
+      response.type === "opaque" &&
+      request &&
+      request.mode !== "no-cors",
+  );
 }
 
 // ── Offline detection (mirrors serveOfflineFallback) ──────────────────────
@@ -588,5 +619,58 @@ describe("Offline page type detection", () => {
     assert.equal(detectPageType("/faq"), "default");
     assert.equal(detectPageType("/auth/signin"), "default");
     assert.equal(detectPageType("/admin"), "default");
+  });
+});
+
+describe("Opaque audio filtering and offline RSC fallback (v7)", () => {
+  it("never caches opaque or 206 partial responses in audio cache, while allowing opaque illustrations", () => {
+    assert.equal(
+      isCacheableResponse({ ok: false, status: 0, type: "opaque" }, "audio"),
+      false,
+    );
+    assert.equal(
+      isCacheableResponse({ ok: true, status: 206, type: "cors" }, "audio"),
+      false,
+    );
+    assert.equal(
+      isCacheableResponse({ ok: true, status: 200, type: "cors" }, "audio"),
+      true,
+    );
+    assert.equal(
+      isCacheableResponse(
+        { ok: false, status: 0, type: "opaque" },
+        "illustrations",
+      ),
+      true,
+    );
+  });
+
+  it("blocks opaque cached responses from ever being served to cors or same-origin requests", () => {
+    assert.equal(
+      isIncompatibleOpaqueResponse({ mode: "cors" }, { type: "opaque" }),
+      true,
+    );
+    assert.equal(
+      isIncompatibleOpaqueResponse({ mode: "same-origin" }, { type: "opaque" }),
+      true,
+    );
+    assert.equal(
+      isIncompatibleOpaqueResponse({ mode: "no-cors" }, { type: "opaque" }),
+      false,
+    );
+    assert.equal(
+      isIncompatibleOpaqueResponse({ mode: "cors" }, { type: "cors" }),
+      false,
+    );
+  });
+
+  it("uses CACHE_VERSION v7 and serves clean 200 text/plain fallback for offline RSC requests", () => {
+    const swSource = fs.readFileSync(
+      path.resolve(process.cwd(), "public/sw.js"),
+      "utf8",
+    );
+    assert.match(swSource, /const CACHE_VERSION = "v7";/);
+    assert.match(swSource, /function createOfflineRscFallbackResponse\(\)/);
+    assert.doesNotMatch(swSource, /respondWith\(Response\.error\(\)\)/);
   });
 });

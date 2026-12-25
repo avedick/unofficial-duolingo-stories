@@ -114,7 +114,11 @@ test("offline flow: cache story → render → complete → queue → flush", as
   assert.equal(flushed[0], 42, "Should flush story 42");
 
   // 10. Verify queue is empty after flush
-  assert.equal(await db.getPendingCount(), 0, "Queue should be empty after flush");
+  assert.equal(
+    await db.getPendingCount(),
+    0,
+    "Queue should be empty after flush",
+  );
 });
 
 test("offline flow: multiple completions deduplicated on flush", async () => {

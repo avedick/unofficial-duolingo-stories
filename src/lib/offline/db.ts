@@ -1181,10 +1181,11 @@ export class StoryCacheDB {
     }
     const stream = new DecompressionStream("gzip");
     const writer = stream.writable.getWriter();
+    const chunk = data instanceof Uint8Array ? data : new Uint8Array(data);
     const [output] = await Promise.all([
       new Response(stream.readable).text(),
       (async () => {
-        await writer.write(data as BufferSource);
+        await writer.write(chunk as BufferSource);
         await writer.close();
       })(),
     ]);

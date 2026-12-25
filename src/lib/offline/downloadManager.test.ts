@@ -244,7 +244,7 @@ test("downloadStoryForOffline surfaces network TypeError on MP3 and resumes skip
   }
 });
 
-test("downloadStoryForOffline warms /story/:id HTML in story-pages-v6 and route-group chunks in next-static-v6", async () => {
+test("downloadStoryForOffline warms /story/:id HTML in story-pages-v7 and route-group chunks in next-static-v7", async () => {
   const db = getStoryCacheDB();
   const story = makeStory(803, ["audio/803/1.mp3"]);
   const originalFetch = globalThis.fetch;

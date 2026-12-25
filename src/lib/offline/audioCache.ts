@@ -45,8 +45,13 @@ export class AudioCache {
       typeof window !== "undefined" ? resolveAudioNetworkUrl(url) : url;
 
     try {
-      const response = await fetch(fetchUrl);
-      if (!response.ok) {
+      const isCrossOrigin =
+        fetchUrl.startsWith("http://") || fetchUrl.startsWith("https://");
+      const response = await fetch(
+        fetchUrl,
+        isCrossOrigin ? { mode: "cors", credentials: "omit" } : undefined,
+      );
+      if (!response.ok || response.type === "opaque") {
         console.warn(
           `Failed to fetch audio: ${fetchUrl}`,
           `status ${response.status}`,

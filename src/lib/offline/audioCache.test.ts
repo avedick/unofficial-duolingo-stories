@@ -3,7 +3,11 @@ import { afterEach, test } from "node:test";
 import "fake-indexeddb/auto";
 
 import { getStoryCacheDB, resetStoryCacheDB } from "./db";
-import { AudioCache, resetAudioCache, resolveOfflineAudioUrl } from "./audioCache";
+import {
+  AudioCache,
+  resetAudioCache,
+  resolveOfflineAudioUrl,
+} from "./audioCache";
 
 afterEach(async () => {
   resetAudioCache();

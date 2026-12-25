@@ -10,7 +10,7 @@
  *                          fall back to offline page (with IndexedDB reader) on miss/offline.
  */
 
-const CACHE_VERSION = "v6";
+const CACHE_VERSION = "v7";
 const CACHE_NAMES = {
   startUrl: `start-url-${CACHE_VERSION}`,
   nextStatic: `next-static-${CACHE_VERSION}`,
@@ -39,6 +39,27 @@ const PRECACHE_AUDIO = [
   "/sound_wrong.mp3",
 ];
 const PRECACHE_PAGES = ["/downloads"];
+
+function createOfflineRscFallbackResponse() {
+  return new Response("", {
+    status: 200,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+function isIncompatibleOpaqueResponse(requestOrUrl, response) {
+  return Boolean(
+    response &&
+      response.type === "opaque" &&
+      requestOrUrl &&
+      typeof requestOrUrl === "object" &&
+      "mode" in requestOrUrl &&
+      requestOrUrl.mode !== "no-cors",
+  );
+}
 
 function isOfflineEnv() {
   return (
@@ -248,15 +269,26 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Skip Next.js RSC Flight requests so HTML fallback never corrupts Flight parsing;
-  // fail fast when offline so Next.js immediately triggers document navigation.
+  // Handle Next.js RSC Flight requests without returning HTML (which corrupts Flight)
+  // and without Response.error() (which logs net::ERR_FAILED on offline <Link> prefetches).
+  // An empty 200 text/plain response offline lets Next.js quietly skip prefetches and
+  // fall back to full document navigation (mode: "navigate") for cached pages.
   if (
-    url.searchParams.has("_rsc") ||
-    request.headers.get("RSC") === "1"
+    url.origin === self.location.origin &&
+    (url.searchParams.has("_rsc") || request.headers.get("RSC") === "1")
   ) {
-    if (isOfflineEnv()) {
-      event.respondWith(Response.error());
-    }
+    event.respondWith(
+      (async () => {
+        if (isOfflineEnv()) {
+          return createOfflineRscFallbackResponse();
+        }
+        try {
+          return await fetch(request);
+        } catch {
+          return createOfflineRscFallbackResponse();
+        }
+      })(),
+    );
     return;
   }
 
@@ -347,6 +379,29 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (host.endsWith(".vercel-storage.com")) {
+    // <audio> elements issue range / no-cors requests that produce partial (206) or
+    // opaque responses; never store opaque responses in CACHE_NAMES.audio so subsequent
+    // CORS fetch() downloads never fail with "opaque response used for non-no-cors request".
+    if (request.headers.has("range") || request.mode === "no-cors") {
+      event.respondWith(
+        (async () => {
+          if (!request.headers.has("range")) {
+            const cached = await fromCache(request, CACHE_NAMES.audio);
+            if (cached) return cached;
+          }
+          try {
+            return await fetch(request);
+          } catch {
+            const cached = await fromCache(request.url, CACHE_NAMES.audio);
+            if (cached) return cached;
+            return new Response("Service Unavailable: Offline", {
+              status: 502,
+            });
+          }
+        })(),
+      );
+      return;
+    }
     event.respondWith(staleWhileRevalidate(event, request, CACHE_NAMES.audio));
     return;
   }
@@ -365,13 +420,21 @@ async function fromCache(requestOrUrl, cacheName) {
   try {
     const cache = await caches.open(cacheName);
     const exact = await cache.match(requestOrUrl);
-    if (exact) return exact;
+    if (exact) {
+      if (isIncompatibleOpaqueResponse(requestOrUrl, exact)) {
+        return undefined;
+      }
+      return exact;
+    }
     if (
       cacheName === CACHE_NAMES.storyPages ||
       cacheName === CACHE_NAMES.coursePages ||
       cacheName === CACHE_NAMES.navigatePages
     ) {
-      return await cache.match(requestOrUrl, { ignoreVary: true });
+      const varied = await cache.match(requestOrUrl, { ignoreVary: true });
+      if (varied && !isIncompatibleOpaqueResponse(requestOrUrl, varied)) {
+        return varied;
+      }
     }
     return undefined;
   } catch {
@@ -379,16 +442,26 @@ async function fromCache(requestOrUrl, cacheName) {
   }
 }
 
-function isCacheableResponse(response) {
-  return Boolean(response && (response.ok || response.type === "opaque"));
+function isCacheableResponse(response, cacheName) {
+  if (!response) return false;
+  if (response.type === "opaque") {
+    return cacheName === CACHE_NAMES.illustrations;
+  }
+  return Boolean(response.ok && response.status === 200);
 }
 
 function isCacheableDocumentResponse(response) {
-  return Boolean(response && response.ok && !response.redirected);
+  return Boolean(
+    response &&
+      response.ok &&
+      response.status === 200 &&
+      !response.redirected &&
+      response.type !== "opaque",
+  );
 }
 
 function storeInCache(event, cacheKey, response, cacheName) {
-  if (!isCacheableResponse(response)) {
+  if (!isCacheableResponse(response, cacheName)) {
     return;
   }
   let cloned;
@@ -418,7 +491,7 @@ async function cacheFirst(event, request, cacheName) {
 
   try {
     const response = await fetch(request);
-    if (isCacheableResponse(response)) {
+    if (isCacheableResponse(response, cacheName)) {
       storeInCache(event, request, response, cacheName);
     }
     return response;
@@ -500,7 +573,7 @@ async function staleWhileRevalidate(event, request, cacheName) {
       event.waitUntil(
         fetch(request)
           .then((response) => {
-            if (isCacheableResponse(response)) {
+            if (isCacheableResponse(response, cacheName)) {
               storeInCache(event, request, response, cacheName);
             }
           })
@@ -512,7 +585,7 @@ async function staleWhileRevalidate(event, request, cacheName) {
 
   try {
     const response = await fetch(request);
-    if (isCacheableResponse(response)) {
+    if (isCacheableResponse(response, cacheName)) {
       storeInCache(event, request, response, cacheName);
     }
     return response;
