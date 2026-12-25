@@ -13,7 +13,10 @@ import { authClient } from "@/lib/auth-client";
 import { hasNoAudioCourseTag } from "@/lib/course-tags";
 import get_localisation_func from "@/lib/get_localisation_func";
 import { getStoryCacheDB } from "@/lib/offline/db";
-import { warmStoryAutoPlayCache } from "@/lib/offline/downloadManager";
+import {
+  warmCoursePageCache,
+  warmStoryAutoPlayCache,
+} from "@/lib/offline/downloadManager";
 import { useProgressCache } from "@/lib/offline/useOfflineCache";
 import Header from "../header";
 import CourseInterestCard from "./course_interest_card";
@@ -273,6 +276,63 @@ export default function CoursePageClient({
       window.removeEventListener("offline", handleOffline);
     };
   }, []);
+
+  // First-visit Incognito warmup: on the initial page load, the Service Worker
+  // activates after the HTML response has already arrived. Once `serviceWorker.ready`
+  // resolves, warm `/${course_id}` (and its static chunks) into `course-pages-v7`
+  // once if not yet cached, without reloading the page.
+  const warmedCourseRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!isOnline || !course_id) return;
+    if (warmedCourseRef.current === course_id) return;
+    if (typeof window === "undefined" || typeof caches === "undefined") {
+      return;
+    }
+
+    let cancelled = false;
+
+    const warmAfterSwReady = async () => {
+      try {
+        if ("serviceWorker" in navigator) {
+          await navigator.serviceWorker.ready;
+          if (!navigator.serviceWorker.controller && !cancelled) {
+            await new Promise<void>((resolve) => {
+              const timer = window.setTimeout(() => {
+                navigator.serviceWorker.removeEventListener(
+                  "controllerchange",
+                  onControllerChange,
+                );
+                resolve();
+              }, 2_500);
+              const onControllerChange = () => {
+                window.clearTimeout(timer);
+                navigator.serviceWorker.removeEventListener(
+                  "controllerchange",
+                  onControllerChange,
+                );
+                resolve();
+              };
+              navigator.serviceWorker.addEventListener(
+                "controllerchange",
+                onControllerChange,
+              );
+            });
+          }
+        }
+        if (cancelled || !navigator.onLine) return;
+        warmedCourseRef.current = course_id;
+        await warmCoursePageCache(course_id);
+      } catch {
+        // Best-effort warmup; never affect course page rendering
+      }
+    };
+
+    void warmAfterSwReady();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [course_id, isOnline]);
 
   // Ensure `/story/:id/auto_play` is warmed in CacheStorage for any stories
   // that were already downloaded earlier when Listening mode is active online.

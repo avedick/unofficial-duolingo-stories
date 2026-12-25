@@ -33,6 +33,7 @@ const PRECACHE_IMAGES = [
   "/demo-avatars/daniel.svg",
   "/badges/app-store-badge.svg",
   "/badges/google-play-badge.png",
+  "/speaker.svg",
 ];
 const FALLBACK_FAVICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#58cc02"/><circle cx="16" cy="16" r="7" fill="#fff"/></svg>';
@@ -813,6 +814,11 @@ a:hover{text-decoration:underline}
     return (kb / 1024).toFixed(1) + " MB";
   }
 
+  function storyCountFmt(cnt) {
+    var n = Number(cnt) || 0;
+    return n === 1 ? "1 story" : n + " stories";
+  }
+
   function showToast(msg) {
     var t = document.getElementById("toast");
     if (!t) return;
@@ -857,7 +863,7 @@ a:hover{text-decoration:underline}
           var c = courses[i];
           var cnt = Number(c.storyCount) || 0;
           h += '<li style="padding:.3rem 0"><a href="/' + esc(c.courseShort) + '" style="display:block;padding:.35rem .5rem;border-radius:4px">' +
-            esc(c.courseShort) + ' <span style="color:#888;font-size:.8rem">(' + cnt + ' story' + (cnt !== 1 ? "ies" : "y") + ')</span></a></li>';
+            esc(c.courseShort) + ' <span style="color:#888;font-size:.8rem">(' + storyCountFmt(cnt) + ')</span></a></li>';
         }
         h += '</ul>';
       }
@@ -895,7 +901,7 @@ a:hover{text-decoration:underline}
         var c = courses[i];
         var cnt = Number(c.storyCount) || 0;
         h += '<div class="dl-card"><h3><a href="/' + esc(c.courseShort) + '">' + esc(c.courseShort) + '</a></h3>';
-        h += '<p>' + cnt + ' story' + (cnt !== 1 ? "ies" : "y") + ' &middot; ' + sizeFmt(c.totalSizeBytes) + '</p></div>';
+        h += '<p>' + storyCountFmt(cnt) + ' &middot; ' + sizeFmt(c.totalSizeBytes) + '</p></div>';
       }
       h += '</div>';
       A.innerHTML = h;
@@ -927,7 +933,7 @@ a:hover{text-decoration:underline}
       h += '<div class="top-bar"><span><a href="/downloads">Downloads</a> &middot; <a href="/">Home</a></span>' + offlineBadgeHtml() + '</div>';
       h += '<h1>' + esc(cs) + '</h1>';
       var cnt = course && course.storyCount ? Number(course.storyCount) : unpacked.length;
-      h += '<p style="font-size:.85rem;color:#888;margin-bottom:.5rem">' + cnt + ' story' + (cnt !== 1 ? "ies" : "y") + '</p>';
+      h += '<p style="font-size:.85rem;color:#888;margin-bottom:.5rem">' + storyCountFmt(cnt) + '</p>';
 
       if (unpacked.length > 0) {
         h += '<div class="section-title">Stories</div><ul style="list-style:none;padding:0">';

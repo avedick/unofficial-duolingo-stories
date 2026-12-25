@@ -7,6 +7,9 @@ import {
 
 export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30_000;
 export const STORY_PAGES_CACHE_NAME = "story-pages-v7";
+export const STORY_API_CACHE_NAME = "story-api-v7";
+export const COURSE_PAGES_CACHE_NAME = "course-pages-v7";
+export const NAVIGATION_PAGES_CACHE_NAME = "navigation-pages-v7";
 export const NEXT_STATIC_CACHE_NAME = "next-static-v7";
 export const AUDIO_CACHE_NAME = "audio-v7";
 
@@ -129,6 +132,150 @@ export async function warmStoryAutoPlayCache(
   } catch {
     // Best-effort: failure or absence of auto_play must never fail story/MP3 download
   }
+}
+
+async function warmMountedDomStaticAssets(
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    typeof caches === "undefined" ||
+    signal?.aborted
+  ) {
+    return;
+  }
+
+  try {
+    const assetPaths = new Set<string>();
+    const origin = window.location.origin;
+
+    const addIfNextStatic = (rawUrl: string) => {
+      if (!rawUrl || !rawUrl.includes("/_next/static/")) return;
+      try {
+        const parsed = new URL(rawUrl, origin);
+        if (parsed.origin === origin) {
+          assetPaths.add(parsed.pathname + parsed.search);
+        }
+      } catch {
+        // Ignore malformed URLs
+      }
+    };
+
+    for (const el of document.querySelectorAll<
+      HTMLScriptElement | HTMLLinkElement
+    >("script[src], link[href]")) {
+      addIfNextStatic("src" in el ? el.src : el.href);
+    }
+
+    if (
+      typeof performance !== "undefined" &&
+      typeof performance.getEntriesByType === "function"
+    ) {
+      for (const entry of performance.getEntriesByType("resource")) {
+        addIfNextStatic(entry.name);
+      }
+    }
+
+    if (assetPaths.size === 0) return;
+
+    const staticCache = await caches.open(NEXT_STATIC_CACHE_NAME);
+    await Promise.allSettled(
+      Array.from(assetPaths).map(async (assetPath) => {
+        if (signal?.aborted) return;
+        const existing = await staticCache.match(assetPath);
+        if (existing) return;
+        const res = await fetchWithTimeout(assetPath, timeoutMs, signal, {
+          credentials: "same-origin",
+        });
+        if (res.ok) {
+          await staticCache.put(assetPath, res);
+        }
+      }),
+    );
+  } catch {
+    // Best-effort DOM static chunk warmup
+  }
+}
+
+/**
+ * Best-effort warmup of `/downloads` HTML in `navigation-pages-v7` and its
+ * `/_next/static/*` chunks in `next-static-v7`. Never throws on failure.
+ */
+export async function warmDownloadsPageCache(
+  timeoutMs: number = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted || typeof caches === "undefined") return;
+  if (
+    typeof navigator !== "undefined" &&
+    typeof navigator.onLine === "boolean" &&
+    !navigator.onLine
+  ) {
+    return;
+  }
+
+  try {
+    const navCache = await caches.open(NAVIGATION_PAGES_CACHE_NAME);
+    await warmPageHtmlAndStaticAssets(
+      "/downloads",
+      navCache,
+      timeoutMs,
+      signal,
+    );
+  } catch {
+    // Best-effort: never fail main download
+  }
+}
+
+/**
+ * Best-effort warmup of `/${courseShort}` HTML in `course-pages-v7` (plus
+ * `/downloads` in `navigation-pages-v7` and referenced `/_next/static/*` chunks
+ * in `next-static-v7`) so a first-time Incognito visit to a course page works
+ * offline without requiring a manual page reload. Never throws on failure.
+ */
+export async function warmCoursePageCache(
+  courseShort: string,
+  timeoutMs: number = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<void> {
+  const trimmed = courseShort.trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmed || signal?.aborted || typeof caches === "undefined") {
+    return;
+  }
+  if (
+    typeof navigator !== "undefined" &&
+    typeof navigator.onLine === "boolean" &&
+    !navigator.onLine
+  ) {
+    return;
+  }
+
+  const pagePath = `/${trimmed}`;
+
+  try {
+    const courseCache = await caches.open(COURSE_PAGES_CACHE_NAME);
+    const alreadyCached = Boolean(await courseCache.match(pagePath));
+    if (!alreadyCached) {
+      await warmPageHtmlAndStaticAssets(
+        pagePath,
+        courseCache,
+        timeoutMs,
+        signal,
+      );
+      if (
+        typeof window !== "undefined" &&
+        window.location?.pathname?.replace(/\/+$/, "") === pagePath
+      ) {
+        await warmMountedDomStaticAssets(timeoutMs, signal);
+      }
+    }
+  } catch {
+    // Best-effort: never fail story or course download
+  }
+
+  await warmDownloadsPageCache(timeoutMs, signal);
 }
 
 export function formatDownloadError(error: unknown): string {
@@ -274,7 +421,8 @@ export async function warmStoryPageCache(
 
 /**
  * Best-effort removal of a story's cached HTML pages (`/story/:id` and
- * `/story/:id/auto_play`) from `story-pages-v7`.
+ * `/story/:id/auto_play`) from `story-pages-v7` and its API entry from
+ * `story-api-v7`.
  */
 export async function removeCachedStoryPage(storyId: number): Promise<void> {
   if (typeof caches === "undefined") return;
@@ -282,6 +430,31 @@ export async function removeCachedStoryPage(storyId: number): Promise<void> {
     const storyCache = await caches.open(STORY_PAGES_CACHE_NAME);
     await storyCache.delete(`/story/${storyId}`);
     await storyCache.delete(`/story/${storyId}/auto_play`);
+  } catch {
+    // Ignore CacheStorage errors in restricted contexts
+  }
+  try {
+    const apiCache = await caches.open(STORY_API_CACHE_NAME);
+    await apiCache.delete(`/api/story/${storyId}`);
+  } catch {
+    // Ignore CacheStorage errors in restricted contexts
+  }
+}
+
+/**
+ * Best-effort removal of a course's cached HTML page (`/${courseShort}`) from
+ * `course-pages-v7` when all downloaded stories of that course are removed.
+ */
+export async function removeCachedCoursePage(
+  courseShort: string,
+): Promise<void> {
+  if (typeof caches === "undefined") return;
+  const trimmed = courseShort.trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmed) return;
+  try {
+    const courseCache = await caches.open(COURSE_PAGES_CACHE_NAME);
+    await courseCache.delete(`/${trimmed}`);
+    await courseCache.delete(`/${trimmed}/`);
   } catch {
     // Ignore CacheStorage errors in restricted contexts
   }
@@ -371,6 +544,9 @@ export async function downloadStoryForOffline(options: {
   await warmStoryPageCache(storyId, timeoutMs, signal);
   if (signal?.aborted) return;
 
+  await warmCoursePageCache(courseShort, timeoutMs, signal);
+  if (signal?.aborted) return;
+
   await db.saveStory(storyId, data);
   await db.syncCourseMetadata(courseShort, true);
   advance();
@@ -453,6 +629,9 @@ export async function downloadCourseForOffline(options: {
     onProgress?.(completedWork, totalWork);
   }
 
+  if (signal?.aborted) return;
+
+  await warmCoursePageCache(courseShort, timeoutMs, signal);
   if (signal?.aborted) return;
 
   await db.syncCourseMetadata(courseShort, true);

@@ -62,7 +62,7 @@ export default function StoryButton({
               aria-label="Listening mode"
             >
               <img
-                src="https://d35aaqx5ub95lt.cloudfront.net/images/d636e9502812dfbb94a84e9dfa4e642d.svg"
+                src="/speaker.svg"
                 alt=""
                 aria-hidden="true"
                 className="h-[13px] w-4"

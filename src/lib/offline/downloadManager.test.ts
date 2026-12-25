@@ -9,11 +9,14 @@ import {
   resetStoryCacheDB,
 } from "./db";
 import {
+  COURSE_PAGES_CACHE_NAME,
   downloadCourseForOffline,
   downloadStoryForOffline,
   fetchWithTimeout,
   formatDownloadError,
+  NAVIGATION_PAGES_CACHE_NAME,
   NEXT_STATIC_CACHE_NAME,
+  removeCachedCoursePage,
   removeCachedStoryPage,
   STORY_PAGES_CACHE_NAME,
 } from "./downloadManager";
@@ -535,6 +538,88 @@ test("downloadStoryForOffline warms /story/:id/auto_play HTML and chunks best-ef
     await removeCachedStoryPage(805);
     assert.equal(storyPagesBucket?.has("/story/805"), false);
     assert.equal(storyPagesBucket?.has("/story/805/auto_play"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    (globalThis as Record<string, unknown>).caches = prevCaches;
+  }
+});
+
+test("downloadStoryForOffline warms course page and /downloads best-effort and removeCachedCoursePage cleans course-pages-v7", async () => {
+  const db = getStoryCacheDB();
+  const story = makeStory(806, ["audio/806/1.mp3"]);
+  const originalFetch = globalThis.fetch;
+  const prevCaches = (globalThis as Record<string, unknown>).caches;
+  const fakeCaches = createFakeCacheStorage();
+  (globalThis as Record<string, unknown>).caches = fakeCaches;
+
+  const readerChunk =
+    "/_next/static/chunks/src_app_(stories)_story_%5Bstory_id%5D_page_3333.js";
+  const courseChunk =
+    "/_next/static/chunks/src_app_(stories)_(main)_%5Bcourse_id%5D_page_4444.js";
+  const downloadsChunk =
+    "/_next/static/chunks/src_app_(stories)_(main)_downloads_page_5555.js";
+
+  globalThis.fetch = async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === `${BLOB_PUBLIC_BASE}audio/806/1.mp3`) {
+      return new Response(new Uint8Array(64), {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" },
+      });
+    }
+    if (url === "/story/806") {
+      return new Response(
+        `<!DOCTYPE html><html><head><script src="${readerChunk}"></script></head><body>Reader</body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    if (url === "/story/806/auto_play") {
+      return new Response("<!DOCTYPE html><html><body>AutoPlay</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    }
+    if (url === "/es-en") {
+      return new Response(
+        `<!DOCTYPE html><html><head><script src="${courseChunk}"></script></head><body>Course es-en</body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    if (url === "/downloads") {
+      return new Response(
+        `<!DOCTYPE html><html><head><script src="${downloadsChunk}"></script></head><body>Downloads</body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    if (url === readerChunk || url === courseChunk || url === downloadsChunk) {
+      return new Response("console.log('chunk');", {
+        status: 200,
+        headers: { "content-type": "application/javascript" },
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    await downloadStoryForOffline({
+      db,
+      storyId: 806,
+      courseShort: "es-en",
+      storyData: story,
+    });
+
+    const coursePagesBucket = fakeCaches.buckets.get(COURSE_PAGES_CACHE_NAME);
+    assert.equal(coursePagesBucket?.has("/es-en"), true);
+
+    const navPagesBucket = fakeCaches.buckets.get(NAVIGATION_PAGES_CACHE_NAME);
+    assert.equal(navPagesBucket?.has("/downloads"), true);
+
+    const staticBucket = fakeCaches.buckets.get(NEXT_STATIC_CACHE_NAME);
+    assert.equal(staticBucket?.has(courseChunk), true);
+    assert.equal(staticBucket?.has(downloadsChunk), true);
+
+    await removeCachedCoursePage("es-en");
+    assert.equal(coursePagesBucket?.has("/es-en"), false);
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as Record<string, unknown>).caches = prevCaches;

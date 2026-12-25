@@ -15,6 +15,7 @@ import {
   downloadCourseForOffline,
   downloadStoryForOffline,
   formatDownloadError,
+  removeCachedCoursePage,
   removeCachedStoryPage,
 } from "../lib/offline/downloadManager";
 
@@ -145,6 +146,13 @@ export function DownloadButton({
       await db.deleteStory(storyId);
       await removeCachedStoryPage(storyId);
       await db.syncCourseMetadata(courseShort, false);
+      const remainingCourse = await db.getCourse(courseShort);
+      if (!remainingCourse) {
+        const remainingStories = await db.listCachedStories(courseShort);
+        if (remainingStories.length === 0) {
+          await removeCachedCoursePage(courseShort);
+        }
+      }
       setState("idle");
       setErrorMessage(null);
       setProgress(0);
@@ -430,9 +438,10 @@ export function DownloadCourseButton({
     try {
       const courseStories = await db.listCachedStories(courseShort);
       await db.removeCourse(courseShort);
-      await Promise.allSettled(
-        courseStories.map((s) => removeCachedStoryPage(s.storyId)),
-      );
+      await Promise.allSettled([
+        ...courseStories.map((s) => removeCachedStoryPage(s.storyId)),
+        removeCachedCoursePage(courseShort),
+      ]);
       setState("idle");
       setErrorMessage(null);
       setProgress({ current: 0, total: 0 });

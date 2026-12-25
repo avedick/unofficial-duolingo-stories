@@ -683,4 +683,16 @@ describe("Opaque audio filtering and offline RSC fallback (v7)", () => {
     assert.match(swSource, /function createOfflineRscFallbackResponse\(\)/);
     assert.doesNotMatch(swSource, /respondWith\(Response\.error\(\)\)/);
   });
+
+  it("formats singular and plural story counts cleanly in OFFLINE_SHELL without storyy/storyies typos", () => {
+    const swSource = fs.readFileSync(
+      path.resolve(process.cwd(), "public/sw.js"),
+      "utf8",
+    );
+    assert.match(swSource, /function storyCountFmt\(cnt\)/);
+    assert.match(swSource, /n === 1 \? "1 story" : n \+ " stories"/);
+    assert.doesNotMatch(swSource, /storyy/);
+    assert.doesNotMatch(swSource, /storyies/);
+    assert.doesNotMatch(swSource, /' story'\s*\+/);
+  });
 });

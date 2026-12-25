@@ -14,7 +14,10 @@ import {
 import { getOrCreateDeviceId } from "@/lib/offline/deviceId";
 import { reportDeviceOfflineSnapshot } from "@/lib/offline/deviceSync";
 import {
+  COURSE_PAGES_CACHE_NAME,
+  removeCachedCoursePage,
   removeCachedStoryPage,
+  STORY_API_CACHE_NAME,
   STORY_PAGES_CACHE_NAME,
 } from "@/lib/offline/downloadManager";
 
@@ -141,9 +144,10 @@ export default function DownloadsPage() {
       try {
         const courseStories = await db.listCachedStories(courseShort);
         await db.removeCourse(courseShort);
-        await Promise.allSettled(
-          courseStories.map((s) => removeCachedStoryPage(s.storyId)),
-        );
+        await Promise.allSettled([
+          ...courseStories.map((s) => removeCachedStoryPage(s.storyId)),
+          removeCachedCoursePage(courseShort),
+        ]);
         if (selectedCourse === courseShort) {
           setSelectedCourse(null);
         }
@@ -163,6 +167,10 @@ export default function DownloadsPage() {
         await db.deleteStory(storyId);
         await removeCachedStoryPage(storyId);
         await db.syncCourseMetadata(courseShort, false);
+        const remainingStories = await db.listCachedStories(courseShort);
+        if (remainingStories.length === 0) {
+          await removeCachedCoursePage(courseShort);
+        }
         notifyOfflineCacheUpdated(courseShort);
         void reportDeviceOfflineSnapshot(db, syncDeviceContent);
         await loadData();
@@ -177,7 +185,11 @@ export default function DownloadsPage() {
     try {
       await db.clearContentCache();
       if (typeof caches !== "undefined") {
-        await caches.delete(STORY_PAGES_CACHE_NAME).catch(() => {});
+        await Promise.allSettled([
+          caches.delete(STORY_PAGES_CACHE_NAME),
+          caches.delete(COURSE_PAGES_CACHE_NAME),
+          caches.delete(STORY_API_CACHE_NAME),
+        ]);
       }
       setSelectedCourse(null);
       notifyOfflineCacheUpdated();
