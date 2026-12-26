@@ -195,16 +195,23 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
 
   const captureStoryEvent = React.useCallback(
     async (eventName: "story_started" | "story_completed") => {
-      if (!identifyPostHogUser(sessionUser)) {
-        identifyPostHogUser(await getCurrentPostHogUser());
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        return;
       }
-      posthog.capture(eventName, {
-        story_id: effectiveStory.id,
-        story_name: effectiveStory.from_language_name,
-        course_id: effectiveStory.course_id,
-        course_short: effectiveStory.course_short,
-        learning_language: effectiveStory.learning_language_long,
-      });
+      try {
+        if (!identifyPostHogUser(sessionUser)) {
+          identifyPostHogUser(await getCurrentPostHogUser());
+        }
+        posthog.capture(eventName, {
+          story_id: effectiveStory.id,
+          story_name: effectiveStory.from_language_name,
+          course_id: effectiveStory.course_id,
+          course_short: effectiveStory.course_short,
+          learning_language: effectiveStory.learning_language_long,
+        });
+      } catch {
+        // Analytics is best-effort and must never block story completion
+      }
     },
     [
       sessionUser,
@@ -235,19 +242,16 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
     if (completionInFlight.current) return false;
     completionInFlight.current = true;
     let succeeded = false;
+    const now = Date.now();
+    const db = getStoryCacheDB();
 
     try {
-      await captureStoryEvent("story_completed");
+      void captureStoryEvent("story_completed");
 
-      if (
-        typeof navigator !== "undefined" &&
-        typeof navigator.onLine === "boolean" &&
-        !navigator.onLine
-      ) {
-        const db = getStoryCacheDB();
+      if (isOffline) {
         await db.enqueue({
           type: "completion",
-          payload: { storyId: effectiveStory.id, time: Date.now() },
+          payload: { storyId: effectiveStory.id, time: now },
         });
         await db.markOfflineDone(
           effectiveStory.course_short,
@@ -257,12 +261,29 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
         return true;
       }
 
-      await recordStoryDone({
-        legacyStoryId: effectiveStory.id,
-        time: Date.now(),
-      });
-      succeeded = true;
-      return true;
+      try {
+        await recordStoryDone({
+          legacyStoryId: effectiveStory.id,
+          time: now,
+        });
+        await db
+          .markOfflineDone(effectiveStory.course_short, effectiveStory.id)
+          .catch(() => {});
+        succeeded = true;
+        return true;
+      } catch {
+        // Connection dropped mid-story ("lie-fi") — preserve completion in offline queue
+        await db.enqueue({
+          type: "completion",
+          payload: { storyId: effectiveStory.id, time: now },
+        });
+        await db.markOfflineDone(
+          effectiveStory.course_short,
+          effectiveStory.id,
+        );
+        succeeded = true;
+        return true;
+      }
     } finally {
       if (!succeeded) {
         completionInFlight.current = false;
@@ -290,15 +311,29 @@ function StoryReader({ story, crossLinks }: StoryWrapperProps) {
 
   async function onEnd() {
     stopAllStoryAudio();
-    const didComplete = await completeStoryOnce();
-    if (!didComplete) return;
-    if (showNextStoryAction && nextStep?.nextStoryId) {
-      posthog.capture("story_end_next_clicked", {
-        language: effectiveStory.learning_language_long,
-        story_id: nextStep.nextStoryId,
-        completed_count: nextStep.completedCount,
-        total_count: nextStep.totalCount,
-      });
+    let didComplete = false;
+    try {
+      didComplete = await completeStoryOnce();
+    } catch (error) {
+      console.error("Failed to complete story:", error);
+    }
+    if (!didComplete) {
+      navigateToOverview();
+      return;
+    }
+    const currentlyOnline =
+      typeof navigator === "undefined" || navigator.onLine !== false;
+    if (showNextStoryAction && nextStep?.nextStoryId && currentlyOnline) {
+      try {
+        posthog.capture("story_end_next_clicked", {
+          language: effectiveStory.learning_language_long,
+          story_id: nextStep.nextStoryId,
+          completed_count: nextStep.completedCount,
+          total_count: nextStep.totalCount,
+        });
+      } catch {
+        // Best-effort analytics
+      }
       router.push(`/story/${nextStep.nextStoryId}`);
       return;
     }

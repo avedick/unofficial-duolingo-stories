@@ -26,32 +26,43 @@ function CheckButton({
       {type === "right" ? (
         <span
           aria-hidden="true"
-          className="absolute inset-0 bg-center bg-no-repeat"
-          style={{
-            backgroundImage:
-              "url(//d35aaqx5ub95lt.cloudfront.net/images/867bf7feaeebef6c4938d14983f4f9df.svg)",
-          }}
-        />
+          className="absolute inset-0 flex items-center justify-center"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            className={cn("h-5 w-5", compact && "h-4 w-4")}
+          >
+            <path
+              d="M5 12.5L10 17.5L19 7.5"
+              stroke="currentColor"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
       ) : null}
       {type === "false" ? (
-        <>
-          <span
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 flex items-center justify-center"
+        >
+          <svg
             aria-hidden="true"
-            className="absolute inset-0 bg-center bg-no-repeat"
-            style={{
-              backgroundImage:
-                "url(//d35aaqx5ub95lt.cloudfront.net/images/c854160d63716d5ccede79734b63f36b.svg)",
-            }}
-          />
-          <span
-            aria-hidden="true"
-            className="absolute top-1/2 left-1/2 z-[1] h-[30px] w-[30px] -translate-x-1/2 -translate-y-1/2 bg-center bg-no-repeat"
-            style={{
-              backgroundImage:
-                "url(//d35aaqx5ub95lt.cloudfront.net/images/45590f17eefeed5ed18cef9ac9d1f7d2.svg)",
-            }}
-          />
-        </>
+            viewBox="0 0 24 24"
+            fill="none"
+            className={cn("h-5 w-5", compact && "h-4 w-4")}
+          >
+            <path
+              d="M7 7L17 17M17 7L7 17"
+              stroke="currentColor"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </span>
       ) : null}
     </span>
   );

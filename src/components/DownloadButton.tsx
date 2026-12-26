@@ -7,6 +7,7 @@ import {
   type CachedStoryData,
   getStoryCacheDB,
   notifyOfflineCacheUpdated,
+  OFFLINE_CACHE_CHANNEL,
   OFFLINE_CACHE_EVENT,
 } from "../lib/offline/db";
 import { reportDeviceOfflineSnapshot } from "../lib/offline/deviceSync";
@@ -76,8 +77,26 @@ export function DownloadButton({
       void checkCache();
     };
     window.addEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel(OFFLINE_CACHE_CHANNEL);
+        channel.onmessage = () => {
+          void checkCache();
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
     return () => {
       window.removeEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+      try {
+        channel?.close();
+      } catch {
+        // ignore
+      }
     };
   }, [checkCache]);
 
@@ -372,8 +391,26 @@ export function DownloadCourseButton({
       void checkCache();
     };
     window.addEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel(OFFLINE_CACHE_CHANNEL);
+        channel.onmessage = () => {
+          void checkCache();
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
     return () => {
       window.removeEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+      try {
+        channel?.close();
+      } catch {
+        // ignore
+      }
     };
   }, [checkCache]);
 

@@ -207,3 +207,102 @@ test("autoPruneIfNeeded does nothing when estimate unavailable", async () => {
   const pruned = await db.autoPruneIfNeeded(0); // threshold 0% = always prune
   assert.equal(pruned, 0); // No estimate available, nothing pruned
 });
+
+// ── Retryable backoff & Web Locks fallback ──────────────────────────────
+
+test("flushPendingQueue reports retryable failure with nextBackoffMs and drains on subsequent retry", async () => {
+  const db = getStoryCacheDB();
+  await db.enqueue({
+    type: "completion",
+    payload: { storyId: 501, time: 12345 },
+  });
+
+  // First attempt right after reconnect fails (e.g. WebSocket still connecting)
+  const firstAttempt = await flushPendingQueue(async () => ({
+    ok: false,
+    error: "WebSocket reconnecting",
+  }));
+
+  assert.equal(firstAttempt.flushed, 0);
+  assert.equal(firstAttempt.failed, 1);
+  assert.equal(firstAttempt.retryable, 1);
+  assert.equal(firstAttempt.permanentlyFailed, 0);
+  assert.equal(firstAttempt.nextBackoffMs, 1000);
+
+  const afterFirst = await db.peekAll();
+  assert.equal(afterFirst.length, 1);
+  assert.equal(afterFirst[0].retries, 1);
+
+  // Second attempt throws an exception -> retries becomes 2, nextBackoffMs = 2000
+  const secondAttempt = await flushPendingQueue(async () => {
+    throw new Error("Network still unstable");
+  });
+  assert.equal(secondAttempt.retryable, 1);
+  assert.equal(secondAttempt.permanentlyFailed, 0);
+  assert.equal(secondAttempt.nextBackoffMs, 2000);
+
+  // Third attempt succeeds cleanly
+  const thirdAttempt = await flushPendingQueue(async () => ({ ok: true }));
+  assert.equal(thirdAttempt.flushed, 1);
+  assert.equal(thirdAttempt.failed, 0);
+  assert.equal(thirdAttempt.retryable, 0);
+  assert.equal(thirdAttempt.nextBackoffMs, null);
+  assert.equal(await db.getPendingCount(), 0);
+});
+
+test("flushPendingQueue uses navigator.locks when available and gracefully falls back when locks API throws or is absent", async () => {
+  const db = getStoryCacheDB();
+  const prevNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "navigator",
+  );
+
+  try {
+    let lockCalls = 0;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        onLine: true,
+        locks: {
+          async request(
+            _name: string,
+            _opts: unknown,
+            cb: () => Promise<unknown>,
+          ) {
+            lockCalls += 1;
+            return cb();
+          },
+        },
+      },
+    });
+
+    await db.enqueue({ type: "completion", payload: { storyId: 601 } });
+    const withLockRes = await flushPendingQueue(async () => ({ ok: true }));
+    assert.equal(withLockRes.flushed, 1);
+    assert.equal(lockCalls, 1);
+
+    // Simulate restricted environment where navigator.locks.request rejects before callback
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        onLine: true,
+        locks: {
+          async request() {
+            throw new Error("SecurityError: Locks disabled");
+          },
+        },
+      },
+    });
+
+    await db.enqueue({ type: "completion", payload: { storyId: 602 } });
+    const fallbackRes = await flushPendingQueue(async () => ({ ok: true }));
+    assert.equal(fallbackRes.flushed, 1);
+    assert.equal(await db.getPendingCount(), 0);
+  } finally {
+    if (prevNavigator) {
+      Object.defineProperty(globalThis, "navigator", prevNavigator);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
+  }
+});

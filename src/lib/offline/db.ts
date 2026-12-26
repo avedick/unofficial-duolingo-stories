@@ -6,15 +6,22 @@ export const BLOB_PUBLIC_BASE =
 export const OFFLINE_QUEUE_EVENT = "duostories:offline-queue-updated";
 export const OFFLINE_QUEUE_CHANNEL = "duostories-offline-queue";
 export const OFFLINE_CACHE_EVENT = "duostories:offline-cache-updated";
+export const OFFLINE_CACHE_CHANNEL = "duostories-offline-cache";
+
+export type OfflineQueueUpdateReason = "enqueue" | "flush" | "update";
 
 /**
  * Notify same-tab listeners and sibling tabs that the offline pending queue
  * has changed.
  */
-export function notifyOfflineQueueUpdated(): void {
+export function notifyOfflineQueueUpdated(
+  reason: OfflineQueueUpdateReason = "update",
+): void {
   if (typeof window !== "undefined") {
     try {
-      window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_EVENT));
+      window.dispatchEvent(
+        new CustomEvent(OFFLINE_QUEUE_EVENT, { detail: { reason } }),
+      );
     } catch {
       // Ignore in restricted environments
     }
@@ -22,7 +29,7 @@ export function notifyOfflineQueueUpdated(): void {
   if (typeof BroadcastChannel !== "undefined") {
     try {
       const channel = new BroadcastChannel(OFFLINE_QUEUE_CHANNEL);
-      channel.postMessage({ type: OFFLINE_QUEUE_EVENT });
+      channel.postMessage({ type: OFFLINE_QUEUE_EVENT, reason });
       channel.close();
     } catch {
       // Ignore if BroadcastChannel is unavailable
@@ -31,8 +38,9 @@ export function notifyOfflineQueueUpdated(): void {
 }
 
 /**
- * Notify same-tab UI components (e.g. DownloadButton / DownloadCourseButton)
- * that cached story or course state in IndexedDB has changed.
+ * Notify same-tab and sibling-tab UI components (e.g. DownloadButton,
+ * DownloadCourseButton, DownloadsPage) that cached story or course state in
+ * IndexedDB has changed.
  */
 export function notifyOfflineCacheUpdated(courseShort?: string): void {
   if (typeof window !== "undefined") {
@@ -42,6 +50,15 @@ export function notifyOfflineCacheUpdated(courseShort?: string): void {
       );
     } catch {
       // Ignore in restricted environments
+    }
+  }
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const channel = new BroadcastChannel(OFFLINE_CACHE_CHANNEL);
+      channel.postMessage({ type: OFFLINE_CACHE_EVENT, courseShort });
+      channel.close();
+    } catch {
+      // Ignore if BroadcastChannel is unavailable
     }
   }
 }
@@ -560,25 +577,64 @@ export class StoryCacheDB {
   }
 
   /**
-   * Prune old entries older than maxAgeMs.
+   * Collects all audio store key variants currently referenced by remaining
+   * cached stories so pruning never strips audio from a still-cached story.
+   */
+  private async getProtectedAudioKeysForRemainingStories(): Promise<
+    Set<string>
+  > {
+    const protectedKeys = new Set<string>();
+    const remainingStories = await this.listCachedStories();
+    for (const story of remainingStories) {
+      for (const url of extractStoryAudioUrls(story.data.elements)) {
+        for (const key of this.getAudioKeyCandidates(url)) {
+          protectedKeys.add(key);
+        }
+      }
+    }
+    return protectedKeys;
+  }
+
+  /**
+   * Prune old entries older than maxAgeMs while keeping remaining stories'
+   * audio intact and synchronizing affected course metadata.
    * Returns number of deleted entries.
    */
   async pruneOldEntries(maxAgeMs: number): Promise<number> {
     const db = await this.getDb();
     const cutoff = Date.now() - maxAgeMs;
     let deleted = 0;
+    const affectedCourses = new Set<string>();
+    const prunedStoryAudioCandidates = new Set<string>();
 
     const stories = await db.getAll("stories");
     for (const story of stories) {
       if (story.lastFetched < cutoff) {
+        try {
+          const hydrated = await this.hydrateStory(story);
+          if (hydrated) {
+            for (const url of extractStoryAudioUrls(hydrated.data.elements)) {
+              for (const key of this.getAudioKeyCandidates(url)) {
+                prunedStoryAudioCandidates.add(key);
+              }
+            }
+          }
+        } catch {
+          // Ignore hydration errors during prune
+        }
         await db.delete("stories", story.storyId);
+        if (story.course_short) affectedCourses.add(story.course_short);
         deleted++;
       }
     }
 
+    const protectedAudioKeys =
+      await this.getProtectedAudioKeysForRemainingStories();
+
     const audio = await db.getAll("audio");
     for (const item of audio) {
-      if (item.cachedAt < cutoff) {
+      if (protectedAudioKeys.has(item.url)) continue;
+      if (item.cachedAt < cutoff || prunedStoryAudioCandidates.has(item.url)) {
         await db.delete("audio", item.url);
         deleted++;
       }
@@ -590,6 +646,10 @@ export class StoryCacheDB {
         await db.delete("illustrations", item.url);
         deleted++;
       }
+    }
+
+    for (const courseShort of affectedCourses) {
+      await this.syncCourseMetadata(courseShort, false);
     }
 
     return deleted;
@@ -818,7 +878,7 @@ export class StoryCacheDB {
 
     try {
       const id = await db.add("pendingQueue", operation);
-      notifyOfflineQueueUpdated();
+      notifyOfflineQueueUpdated("enqueue");
       return id;
     } catch (error) {
       if (this.isQuotaExceededError(error)) {
@@ -1049,14 +1109,19 @@ export class StoryCacheDB {
   // =========================================================================
 
   /**
-   * Check if error is QuotaExceededError.
+   * Check if error is QuotaExceededError across DOMException / Error / code shapes.
    */
   private isQuotaExceededError(error: unknown): boolean {
-    if (error instanceof Error) {
-      return (
-        error.name === "QuotaExceededError" ||
-        error.name === "NS_ERROR_DOM_QUOTA_REACHED"
-      );
+    if (!error || typeof error !== "object") return false;
+    const maybeErr = error as { name?: unknown; code?: unknown };
+    if (
+      maybeErr.name === "QuotaExceededError" ||
+      maybeErr.name === "NS_ERROR_DOM_QUOTA_REACHED"
+    ) {
+      return true;
+    }
+    if (maybeErr.code === 22 || maybeErr.code === 1014) {
+      return true;
     }
     return false;
   }
@@ -1106,8 +1171,8 @@ export class StoryCacheDB {
 
   /**
    * Prune old cached entries when storage is running low. Removes the oldest
-   * entries first (by lastFetched / cachedAt) until usage drops below
-   * thresholdPercent (default: 80%).
+   * stories first (by lastFetched), cleans up only unreferenced audio tracks,
+   * and updates affected course metadata so remaining stories never lose audio.
    *
    * Returns the number of pruned entries.
    */
@@ -1120,18 +1185,49 @@ export class StoryCacheDB {
 
     const db = await this.getDb();
     let pruned = 0;
+    const affectedCourses = new Set<string>();
+    const prunedStoryAudioCandidates = new Set<string>();
 
     const stories = await db.getAll("stories");
     stories.sort((a, b) => a.lastFetched - b.lastFetched);
     for (const story of stories.slice(0, batchSize)) {
+      try {
+        const hydrated = await this.hydrateStory(story);
+        if (hydrated) {
+          for (const url of extractStoryAudioUrls(hydrated.data.elements)) {
+            for (const key of this.getAudioKeyCandidates(url)) {
+              prunedStoryAudioCandidates.add(key);
+            }
+          }
+        }
+      } catch {
+        // Ignore hydration errors during prune
+      }
       await db.delete("stories", story.storyId);
+      if (story.course_short) affectedCourses.add(story.course_short);
       pruned++;
+    }
+
+    const protectedAudioKeys =
+      await this.getProtectedAudioKeysForRemainingStories();
+
+    for (const key of prunedStoryAudioCandidates) {
+      if (protectedAudioKeys.has(key)) continue;
+      const existing = await db.get("audio", key);
+      if (existing) {
+        await db.delete("audio", key);
+        pruned++;
+      }
     }
 
     const audio = await db.getAll("audio");
     audio.sort((a, b) => a.cachedAt - b.cachedAt);
-    for (const item of audio.slice(0, batchSize)) {
+    let orphanAudioPruned = 0;
+    for (const item of audio) {
+      if (orphanAudioPruned >= batchSize) break;
+      if (protectedAudioKeys.has(item.url)) continue;
       await db.delete("audio", item.url);
+      orphanAudioPruned++;
       pruned++;
     }
 
@@ -1140,6 +1236,14 @@ export class StoryCacheDB {
     for (const item of illustrations.slice(0, batchSize)) {
       await db.delete("illustrations", item.url);
       pruned++;
+    }
+
+    for (const courseShort of affectedCourses) {
+      await this.syncCourseMetadata(courseShort, false);
+    }
+
+    if (pruned > 0) {
+      notifyOfflineCacheUpdated();
     }
 
     return pruned;

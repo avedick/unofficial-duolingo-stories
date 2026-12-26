@@ -533,4 +533,120 @@ test.describe("Offline Mode — Audit Bug Regressions (r23)", () => {
     const errors = collector.getErrors();
     expect(errors).toHaveLength(0);
   });
+
+  test("Clean Incognito offline completion renders inline SVG icons (quit, CheckButton, StoryFooter) and syncs automatically on reconnect", async ({
+    page,
+    context,
+  }) => {
+    const collector = createConsoleCollector(page);
+    collector.startCollecting();
+
+    const swActive = await ensureServiceWorkerActive(page);
+    expect(swActive).toBe(true);
+
+    await page.goto(`/${COURSE_SHORT}`);
+    await page.waitForLoadState("networkidle");
+
+    // Download story from course overview without opening /story/99999 online first
+    const downloadStoryBtn = page
+      .locator('button[aria-label^="Download story"]')
+      .first();
+    await expect(downloadStoryBtn).toBeVisible({ timeout: 10_000 });
+    await downloadStoryBtn.click();
+    await expect(
+      page.locator('button[aria-label="Remove downloaded story"]').first(),
+    ).toBeVisible({ timeout: 20_000 });
+
+    const cloudfrontRequestsOffline: string[] = [];
+    page.context().on("request", (req) => {
+      if (req.url().includes("d35aaqx5ub95lt.cloudfront.net")) {
+        cloudfrontRequestsOffline.push(req.url());
+      }
+    });
+
+    await context.setOffline(true);
+
+    await page.goto(`/story/${STORY_ID}`);
+    await page.waitForLoadState("domcontentloaded");
+
+    // Top-left Quit button inside interactive reader must render visible inline SVG offline
+    const quitSvg = page
+      .locator('[data-story-js-only="true"] [data-cy="quit"] svg')
+      .first();
+    await expect(quitSvg).toBeVisible({ timeout: 10_000 });
+
+    const startBtn = page.locator('button:has-text("Start the Story")');
+    if (await startBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await startBtn.click();
+    }
+
+    // Step through dialogue lines until MULTIPLE_CHOICE ("On the table.") appears
+    const rightAnswer = page
+      .locator('[role="option"]')
+      .filter({ hasText: "On the table." })
+      .first();
+    const footerBtn = page
+      .locator('[data-story-js-only="true"] [data-story-footer] button')
+      .last();
+
+    for (let step = 0; step < 6; step++) {
+      if (await rightAnswer.isVisible().catch(() => false)) break;
+      await expect(footerBtn).toBeEnabled({ timeout: 10_000 });
+      await footerBtn.click();
+      await page.waitForTimeout(150);
+    }
+
+    await expect(rightAnswer).toBeVisible({ timeout: 10_000 });
+    await rightAnswer.click();
+
+    // Verify inline SVG icons in CheckButton and StoryFooter celebration banner
+    await expect(
+      rightAnswer.locator('[data-cy="button"] svg').first(),
+    ).toBeVisible({ timeout: 5_000 });
+    await expect(
+      page
+        .locator('[data-story-js-only="true"] [data-story-footer] svg')
+        .first(),
+    ).toBeVisible({ timeout: 5_000 });
+
+    // No external CloudFront sprite requests while answering offline
+    expect(cloudfrontRequestsOffline).toHaveLength(0);
+
+    // Advance remaining line(s) to reach Finished screen and submit completion offline
+    const finishedScreen = page.locator('[data-cy="finished"]').first();
+    for (let step = 0; step < 4; step++) {
+      if (await finishedScreen.isVisible().catch(() => false)) break;
+      await expect(footerBtn).toBeEnabled({ timeout: 10_000 });
+      await footerBtn.click();
+      await page.waitForTimeout(150);
+    }
+
+    await expect(finishedScreen).toBeVisible({ timeout: 10_000 });
+    await expect(footerBtn).toBeEnabled({ timeout: 10_000 });
+    await footerBtn.click();
+
+    await expect
+      .poll(async () => getPendingQueueCount(page), {
+        timeout: 10_000,
+        message: "Finishing story offline must enqueue completion in pendingQueue",
+      })
+      .toBeGreaterThan(0);
+
+    // Rapid offline -> online -> offline -> online transition must still drain queue to 0
+    await context.setOffline(false);
+    await page.waitForTimeout(80);
+    await context.setOffline(true);
+    await page.waitForTimeout(120);
+    await context.setOffline(false);
+
+    await expect
+      .poll(async () => getPendingQueueCount(page), {
+        timeout: 15_000,
+        message: "Pending queue must drain after rapid reconnect",
+      })
+      .toBe(0);
+
+    const errors = collector.getErrors();
+    expect(errors).toHaveLength(0);
+  });
 });

@@ -6,12 +6,6 @@ import { stopAllStoryAudio } from "@/lib/story-audio-lifecycle";
 import ProgressBar from "../ProgressBar";
 import VisuallyHidden from "../VisuallyHidden";
 
-const closeIconStyle = {
-  backgroundImage:
-    "url(//d35aaqx5ub95lt.cloudfront.net/images/icon-sprite8.svg)",
-  backgroundPosition: "-373px -154px",
-};
-
 interface StoryHeaderProgressProps {
   course: string;
   setId?: number;
@@ -72,15 +66,27 @@ function StoryHeaderProgress({
     >
       <div className="mx-auto flex max-w-[1000px] items-center gap-4 px-10 py-10 max-[500px]:px-5 max-[500px]:py-[17px]">
         <Link
-          className="inline-block h-[18px] w-[18px] shrink-0 align-middle bg-no-repeat"
+          className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center align-middle text-[var(--title-color-dim)] transition-colors hover:text-[var(--text-color)]"
           data-cy="quit"
           href={courseHref}
-          style={closeIconStyle}
           onClick={() => {
             stopAllStoryAudio();
             onQuit?.();
           }}
         >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 18 18"
+            fill="none"
+            className="h-[18px] w-[18px]"
+          >
+            <path
+              d="M2.5 2.5L15.5 15.5M15.5 2.5L2.5 15.5"
+              stroke="currentColor"
+              strokeWidth="2.8"
+              strokeLinecap="round"
+            />
+          </svg>
           <VisuallyHidden>Back to Course Page</VisuallyHidden>
         </Link>
         {hasProgressBar && <ProgressBar progress={progress} length={length} />}

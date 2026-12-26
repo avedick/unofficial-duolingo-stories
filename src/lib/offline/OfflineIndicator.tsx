@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import {
   type CachedStoryData,
   getStoryCacheDB,
+  type OfflineQueueUpdateReason,
   type PendingOperation,
 } from "./db";
 import {
@@ -66,7 +67,7 @@ function getServerOnlineSnapshot(): boolean {
   return true;
 }
 
-type SyncStatus = "idle" | "syncing" | "synced" | "error";
+type SyncStatus = "idle" | "syncing" | "retrying" | "synced" | "error";
 
 export function OfflineIndicator({ className }: { className?: string } = {}) {
   const pathname = usePathname();
@@ -94,17 +95,27 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
 
   const registeredKeyRef = useRef<string | null>(null);
   const syncInFlightRef = useRef(false);
+  const pendingResyncRef = useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
 
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
+      clearRetryTimer();
       if (syncedResetTimerRef.current) {
         clearTimeout(syncedResetTimerRef.current);
       }
     };
-  }, []);
+  }, [clearRetryTimer]);
 
   useEffect(() => {
     if (!isOnline || isSessionPending) return;
@@ -215,7 +226,15 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
   }, [convex]);
 
   const flushAndSync = useCallback(async () => {
-    if (!getClientOnlineSnapshot() || syncInFlightRef.current) return;
+    if (!getClientOnlineSnapshot()) return;
+    if (syncInFlightRef.current) {
+      // Latch the trigger so a new flush pass runs immediately once the
+      // current in-flight pass (e.g. syncCachedStoryDeltas) finishes.
+      pendingResyncRef.current = true;
+      return;
+    }
+
+    clearRetryTimer();
     syncInFlightRef.current = true;
 
     try {
@@ -272,7 +291,16 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
           });
         }
 
-        if (result.failed > 0) {
+        if (result.retryable > 0 && getClientOnlineSnapshot()) {
+          const delayMs = result.nextBackoffMs ?? 1_000;
+          setSyncStatus(result.permanentlyFailed > 0 ? "error" : "retrying");
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (getClientOnlineSnapshot()) {
+              void flushAndSync();
+            }
+          }, delayMs);
+        } else if (result.permanentlyFailed > 0 || result.failed > 0) {
           setSyncStatus("error");
         } else if (result.flushed > 0) {
           setSyncStatus("synced");
@@ -290,8 +318,17 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
     } finally {
       syncInFlightRef.current = false;
       await refreshCounts();
+      if (pendingResyncRef.current && getClientOnlineSnapshot()) {
+        pendingResyncRef.current = false;
+        queueMicrotask(() => {
+          void flushAndSync();
+        });
+      } else {
+        pendingResyncRef.current = false;
+      }
     }
   }, [
+    clearRetryTimer,
     recordStoryDone,
     recordSyncCheckpoint,
     refreshCounts,
@@ -313,19 +350,45 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    const handleQueueUpdated = () => {
+    const handleQueueEvent = (event?: Event) => {
       void refreshCounts();
+      const reason = (
+        event as CustomEvent<{ reason?: OfflineQueueUpdateReason }> | undefined
+      )?.detail?.reason;
+      if (
+        reason === "enqueue" &&
+        getClientOnlineSnapshot() &&
+        !retryTimerRef.current
+      ) {
+        void flushAndSync();
+      }
     };
 
-    window.addEventListener(OFFLINE_QUEUE_EVENT, handleQueueUpdated);
-    window.addEventListener("pageshow", handleQueueUpdated);
+    const handlePageShow = () => {
+      void refreshCounts();
+      if (getClientOnlineSnapshot() && !retryTimerRef.current) {
+        void flushAndSync();
+      }
+    };
+
+    window.addEventListener(OFFLINE_QUEUE_EVENT, handleQueueEvent);
+    window.addEventListener("pageshow", handlePageShow);
 
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
       try {
         channel = new BroadcastChannel(OFFLINE_QUEUE_CHANNEL);
-        channel.onmessage = () => {
+        channel.onmessage = (
+          msg: MessageEvent<{ reason?: OfflineQueueUpdateReason }>,
+        ) => {
           void refreshCounts();
+          if (
+            msg.data?.reason === "enqueue" &&
+            getClientOnlineSnapshot() &&
+            !retryTimerRef.current
+          ) {
+            void flushAndSync();
+          }
         };
       } catch {
         channel = null;
@@ -333,26 +396,30 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
     }
 
     return () => {
-      window.removeEventListener(OFFLINE_QUEUE_EVENT, handleQueueUpdated);
-      window.removeEventListener("pageshow", handleQueueUpdated);
+      window.removeEventListener(OFFLINE_QUEUE_EVENT, handleQueueEvent);
+      window.removeEventListener("pageshow", handlePageShow);
       try {
         channel?.close();
       } catch {
         // ignore
       }
     };
-  }, [refreshCounts]);
+  }, [flushAndSync, refreshCounts]);
 
   // Auto-sync pending queue whenever online
   useEffect(() => {
     if (!isOnline) {
+      clearRetryTimer();
+      pendingResyncRef.current = false;
       setSyncStatus((prev) =>
-        prev === "syncing" || prev === "synced" ? "idle" : prev,
+        prev === "syncing" || prev === "retrying" || prev === "synced"
+          ? "idle"
+          : prev,
       );
       return;
     }
     void flushAndSync();
-  }, [isOnline, flushAndSync]);
+  }, [clearRetryTimer, isOnline, flushAndSync]);
 
   const totalIssues = pendingCount + failedCount;
   const hasError = syncStatus === "error" || failedCount > 0;
@@ -361,6 +428,7 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
     isOnline &&
     totalIssues === 0 &&
     syncStatus !== "syncing" &&
+    syncStatus !== "retrying" &&
     syncStatus !== "synced" &&
     !hasError
   ) {
@@ -379,11 +447,13 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
     ? "You are offline"
     : syncStatus === "syncing"
       ? "Syncing offline progress"
-      : hasError
-        ? "Offline sync error"
-        : syncStatus === "synced" && totalIssues === 0
-          ? "Offline progress synced"
-          : `${totalIssues} pending sync operations`;
+      : syncStatus === "retrying" && !hasError
+        ? "Retrying offline sync"
+        : hasError
+          ? "Offline sync error"
+          : syncStatus === "synced" && totalIssues === 0
+            ? "Offline progress synced"
+            : `${totalIssues} pending sync operations`;
 
   return (
     <div
@@ -398,7 +468,13 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
         type="button"
         aria-label={ariaLabel}
         onClick={() => {
-          if (isOnline && (pendingCount > 0 || syncStatus === "error")) {
+          if (
+            isOnline &&
+            (pendingCount > 0 ||
+              syncStatus === "error" ||
+              syncStatus === "retrying")
+          ) {
+            clearRetryTimer();
             void flushAndSync();
           }
         }}
@@ -476,6 +552,7 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
               <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
             </svg>
             {syncStatus === "syncing" && <span>Syncing…</span>}
+            {syncStatus === "retrying" && <span>Retrying…</span>}
           </>
         )}
         {totalIssues > 0 && <span>{totalIssues}</span>}
@@ -491,6 +568,11 @@ export function OfflineIndicator({ className }: { className?: string } = {}) {
           {isOnline && syncStatus === "syncing" && (
             <p className="mb-1 text-[calc(13/16*1rem)] font-semibold text-yellow-700">
               Syncing offline progress…
+            </p>
+          )}
+          {isOnline && syncStatus === "retrying" && !hasError && (
+            <p className="mb-1 text-[calc(13/16*1rem)] font-semibold text-yellow-700">
+              Reconnecting — retrying sync automatically…
             </p>
           )}
           {isOnline && hasError && (

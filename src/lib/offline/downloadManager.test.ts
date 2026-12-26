@@ -12,8 +12,10 @@ import {
   COURSE_PAGES_CACHE_NAME,
   downloadCourseForOffline,
   downloadStoryForOffline,
+  extractStoryIllustrationUrls,
   fetchWithTimeout,
   formatDownloadError,
+  ILLUSTRATIONS_CACHE_NAME,
   NAVIGATION_PAGES_CACHE_NAME,
   NEXT_STATIC_CACHE_NAME,
   removeCachedCoursePage,
@@ -620,6 +622,93 @@ test("downloadStoryForOffline warms course page and /downloads best-effort and r
 
     await removeCachedCoursePage("es-en");
     assert.equal(coursePagesBucket?.has("/es-en"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    (globalThis as Record<string, unknown>).caches = prevCaches;
+  }
+});
+
+test("downloadStoryForOffline warms HTTP(S) story illustrations and character avatars into illustrations-v8 while skipping broken Daniel hash", async () => {
+  const db = getStoryCacheDB();
+  const base = makeStory(807, ["audio/807/1.mp3"]);
+  const activeIll = "https://stories-cdn.duolingo.com/image/active_807.svg";
+  const gildedIll = "https://stories-cdn.duolingo.com/image/gilded_807.svg";
+  const avatarIll = "https://stories-cdn.duolingo.com/image/bea_807.svg";
+  const brokenDaniel =
+    "https://stories-cdn.duolingo.com/image/547791b824e6c7c17c9ed30c66c8e0f1c1d3d1b7.svg";
+
+  const storyWithIllustrations: CachedStoryData = {
+    ...base,
+    illustrations: {
+      active: activeIll,
+      gilded: gildedIll,
+      locked: activeIll,
+    },
+    elements: [
+      {
+        type: "HEADER",
+        illustrationUrl: activeIll,
+      },
+      {
+        type: "LINE",
+        line: {
+          avatarUrl: avatarIll,
+          content: { text: "Hola", audio: { url: "audio/807/1.mp3" } },
+        },
+      },
+      {
+        type: "LINE",
+        line: {
+          avatarUrl: brokenDaniel,
+          content: { text: "Buenos días" },
+        },
+      },
+    ],
+  };
+
+  assert.deepEqual(
+    extractStoryIllustrationUrls(storyWithIllustrations).sort(),
+    [activeIll, avatarIll, gildedIll].sort(),
+  );
+
+  const originalFetch = globalThis.fetch;
+  const prevCaches = (globalThis as Record<string, unknown>).caches;
+  const fakeCaches = createFakeCacheStorage();
+  (globalThis as Record<string, unknown>).caches = fakeCaches;
+
+  globalThis.fetch = async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === `${BLOB_PUBLIC_BASE}audio/807/1.mp3`) {
+      return new Response(new Uint8Array(64), {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" },
+      });
+    }
+    if (url.startsWith("https://stories-cdn.duolingo.com/")) {
+      return new Response("<svg xmlns='http://www.w3.org/2000/svg'/>", {
+        status: 200,
+        headers: { "content-type": "image/svg+xml" },
+      });
+    }
+    return new Response("<!DOCTYPE html><html><body>Page</body></html>", {
+      status: 200,
+      headers: { "content-type": "text/html" },
+    });
+  };
+
+  try {
+    await downloadStoryForOffline({
+      db,
+      storyId: 807,
+      courseShort: "es-en",
+      storyData: storyWithIllustrations,
+    });
+
+    const illBucket = fakeCaches.buckets.get(ILLUSTRATIONS_CACHE_NAME);
+    assert.equal(illBucket?.has(activeIll), true);
+    assert.equal(illBucket?.has(gildedIll), true);
+    assert.equal(illBucket?.has(avatarIll), true);
+    assert.equal(illBucket?.has(brokenDaniel), false);
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as Record<string, unknown>).caches = prevCaches;

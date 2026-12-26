@@ -6,12 +6,13 @@ import {
 } from "./db";
 
 export const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30_000;
-export const STORY_PAGES_CACHE_NAME = "story-pages-v7";
-export const STORY_API_CACHE_NAME = "story-api-v7";
-export const COURSE_PAGES_CACHE_NAME = "course-pages-v7";
-export const NAVIGATION_PAGES_CACHE_NAME = "navigation-pages-v7";
-export const NEXT_STATIC_CACHE_NAME = "next-static-v7";
-export const AUDIO_CACHE_NAME = "audio-v7";
+export const STORY_PAGES_CACHE_NAME = "story-pages-v8";
+export const STORY_API_CACHE_NAME = "story-api-v8";
+export const COURSE_PAGES_CACHE_NAME = "course-pages-v8";
+export const NAVIGATION_PAGES_CACHE_NAME = "navigation-pages-v8";
+export const NEXT_STATIC_CACHE_NAME = "next-static-v8";
+export const AUDIO_CACHE_NAME = "audio-v8";
+export const ILLUSTRATIONS_CACHE_NAME = "illustrations-v8";
 
 const NEXT_STATIC_ASSET_RE = /\/_next\/static\/[^"'\s<>\\]+/g;
 const LOCAL_DEMO_AUDIO_RE = /\/demo-audio\/[^"'\s<>\\]+\.mp3/g;
@@ -382,8 +383,80 @@ export async function fetchStoryData(
   return data as CachedStoryData;
 }
 
+const BROKEN_DANIEL_AVATAR_HASH = "547791b824e6c7c17c9ed30c66c8e0f1c1d3d1b7";
+
 /**
- * Warms the Service Worker `story-pages-v7` HTML cache and `next-static-v7`
+ * Extracts unique HTTP(S) story illustration and character avatar URLs so they
+ * can be warmed into CacheStorage (`illustrations-v8`) when downloading a story
+ * for offline reading.
+ */
+export function extractStoryIllustrationUrls(data: CachedStoryData): string[] {
+  const urls = new Set<string>();
+  const addUrl = (candidate: unknown) => {
+    if (typeof candidate !== "string") return;
+    const trimmed = candidate.trim();
+    if (
+      (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
+      !trimmed.includes(BROKEN_DANIEL_AVATAR_HASH)
+    ) {
+      urls.add(trimmed);
+    }
+  };
+
+  addUrl(data.illustrations?.active);
+  addUrl(data.illustrations?.gilded);
+  addUrl(data.illustrations?.locked);
+
+  if (Array.isArray(data.elements)) {
+    for (const raw of data.elements) {
+      if (!raw || typeof raw !== "object") continue;
+      const el = raw as Record<string, unknown>;
+      addUrl(el.illustrationUrl);
+      if (el.line && typeof el.line === "object") {
+        addUrl((el.line as Record<string, unknown>).avatarUrl);
+      }
+    }
+  }
+
+  return Array.from(urls);
+}
+
+/**
+ * Best-effort warmup of story illustrations and character avatars into
+ * `illustrations-v8`. Never throws or aborts story download on CDN failure.
+ */
+export async function warmStoryIllustrationsCache(
+  data: CachedStoryData,
+  timeoutMs: number = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted || typeof caches === "undefined") return;
+  const urls = extractStoryIllustrationUrls(data);
+  if (urls.length === 0) return;
+
+  try {
+    const illCache = await caches.open(ILLUSTRATIONS_CACHE_NAME);
+    await Promise.allSettled(
+      urls.map(async (imgUrl) => {
+        if (signal?.aborted) return;
+        const existing = await illCache.match(imgUrl);
+        if (existing) return;
+        const res = await fetchWithTimeout(imgUrl, timeoutMs, signal, {
+          mode: "no-cors",
+          credentials: "omit",
+        });
+        if (res.ok || res.type === "opaque") {
+          await illCache.put(imgUrl, res);
+        }
+      }),
+    );
+  } catch {
+    // Best-effort: illustration CDN warmup must never fail story download
+  }
+}
+
+/**
+ * Warms the Service Worker `story-pages-v8` HTML cache and `next-static-v8`
  * JS/CSS chunks for `/story/${storyId}` (and best-effort `/story/${storyId}/auto_play`)
  * so a story downloaded from a course page opens offline in both normal mode
  * and Listening mode instead of `OFFLINE_SHELL`.
@@ -544,6 +617,9 @@ export async function downloadStoryForOffline(options: {
   await warmStoryPageCache(storyId, timeoutMs, signal);
   if (signal?.aborted) return;
 
+  await warmStoryIllustrationsCache(data, timeoutMs, signal);
+  if (signal?.aborted) return;
+
   await warmCoursePageCache(courseShort, timeoutMs, signal);
   if (signal?.aborted) return;
 
@@ -620,6 +696,9 @@ export async function downloadCourseForOffline(options: {
     if (signal?.aborted) return;
 
     await warmStoryPageCache(id, timeoutMs, signal);
+    if (signal?.aborted) return;
+
+    await warmStoryIllustrationsCache(data, timeoutMs, signal);
     if (signal?.aborted) return;
 
     if (!alreadySavedStory) {

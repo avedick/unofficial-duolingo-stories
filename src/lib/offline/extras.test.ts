@@ -457,3 +457,86 @@ test("isStoryFullyCached returns true only when story and all referenced MP3s ar
   await db.cacheAudio("audio/703/2.mp3", new ArrayBuffer(128), "audio/mpeg");
   assert.equal(await db.isStoryFullyCached(703), true);
 });
+
+test("autoPruneIfNeeded preserves audio of remaining newer stories and updates course metadata", async () => {
+  const db = getStoryCacheDB();
+  const prevNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "navigator",
+  );
+
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        onLine: true,
+        storage: {
+          async estimate() {
+            return { usage: 900, quota: 1000 }; // 90% used >= 80%
+          },
+        },
+      },
+    });
+
+    // Shared audio cached earliest, plus unique audio for old story 710 and new story 711
+    await db.cacheAudio(
+      "audio/shared/keep.mp3",
+      new ArrayBuffer(256),
+      "audio/mpeg",
+    );
+    await db.cacheAudio(
+      "audio/710/old.mp3",
+      new ArrayBuffer(512),
+      "audio/mpeg",
+    );
+    await db.cacheAudio(
+      "audio/711/new.mp3",
+      new ArrayBuffer(300),
+      "audio/mpeg",
+    );
+
+    await db.saveStory(710, {
+      ...SAMPLE_STORY,
+      id: 710,
+      elements: [
+        { type: "LINE", audio: { url: "audio/710/old.mp3" } },
+        { type: "LINE", audio: { url: "audio/shared/keep.mp3" } },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    await db.saveStory(711, {
+      ...SAMPLE_STORY,
+      id: 711,
+      elements: [
+        { type: "LINE", audio: { url: "audio/shared/keep.mp3" } },
+        { type: "LINE", audio: { url: "audio/711/new.mp3" } },
+      ],
+    });
+    await db.syncCourseMetadata("es-en", true);
+
+    // Prune batchSize = 1 -> only story 710 should be evicted; story 711 must remain fully cached!
+    const pruned = await db.autoPruneIfNeeded(80, 1);
+    assert.ok(pruned >= 2, "should prune oldest story and its unshared audio");
+    assert.equal(await db.getStory(710), undefined);
+    assert.equal(await db.getCachedAudio("audio/710/old.mp3"), undefined);
+    assert.ok(
+      await db.getCachedAudio("audio/shared/keep.mp3"),
+      "shared audio referenced by remaining story 711 must NOT be pruned",
+    );
+    assert.equal(
+      await db.isStoryFullyCached(711),
+      true,
+      "remaining story 711 must stay fully cached",
+    );
+
+    const updatedCourse = await db.getCourse("es-en");
+    assert.ok(updatedCourse);
+    assert.equal(updatedCourse.storyCount, 1);
+  } finally {
+    if (prevNavigator) {
+      Object.defineProperty(globalThis, "navigator", prevNavigator);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
+  }
+});

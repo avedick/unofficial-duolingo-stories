@@ -9,6 +9,7 @@ import {
   type CachedStory,
   getStoryCacheDB,
   notifyOfflineCacheUpdated,
+  OFFLINE_CACHE_CHANNEL,
   OFFLINE_CACHE_EVENT,
 } from "@/lib/offline/db";
 import { getOrCreateDeviceId } from "@/lib/offline/deviceId";
@@ -134,8 +135,26 @@ export default function DownloadsPage() {
       void loadData();
     };
     window.addEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel(OFFLINE_CACHE_CHANNEL);
+        channel.onmessage = () => {
+          void loadData();
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
     return () => {
       window.removeEventListener(OFFLINE_CACHE_EVENT, handleCacheUpdate);
+      try {
+        channel?.close();
+      } catch {
+        // ignore
+      }
     };
   }, [loadData]);
 

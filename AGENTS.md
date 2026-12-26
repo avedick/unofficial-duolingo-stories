@@ -106,9 +106,9 @@ pnpm --dir app-mobile typecheck
 
 | Категория | Команда | Инструмент | Покрытие |
 |-----------|---------|------------|----------|
-| Convex-функции | `pnpm test:convex` | Vitest + `convex-test` + edge-runtime | `convex/**/*.test.ts` (22 файла: 21 исходный + 1 офлайн) |
-| Web-компоненты и офлайн-слой | `pnpm test` | Node.js (`scripts/run-unit-tests.mjs` + `tsx --test`) | `src/**/*.test.{ts,tsx}`, `scripts/**/*.test.ts` (58 файлов: 50 исходных + 8 офлайн) |
-| E2E (Playwright) | `pnpm test:e2e` | Playwright (Chromium) | `e2e/offline.spec.ts` (15 браузерных офлайн-сценариев) |
+| Convex-функции | `pnpm test:convex` | Vitest + `convex-test` + edge-runtime | `convex/**/*.test.ts` (22 файла: 21 исходный + 1 офлайн, 151 тест) |
+| Web-компоненты и офлайн-слой | `pnpm test` | Node.js (`scripts/run-unit-tests.mjs` + `tsx --test`) | `src/**/*.test.{ts,tsx}`, `scripts/**/*.test.ts` (58 файлов: 50 исходных + 8 офлайн, 409 тестов) |
+| E2E (Playwright) | `pnpm test:e2e` | Playwright (Chromium) | `e2e/offline.spec.ts` (16 браузерных офлайн-сценариев) |
 | Мобильное приложение | `pnpm test:mobile` | Vitest (node) | `app-mobile/**/*.test.ts` (5 файлов; требует `pnpm --dir app-mobile install`) |
 
 ```bash
@@ -176,12 +176,12 @@ pnpm test && pnpm test:convex && pnpm test:e2e && pnpm test:mobile
 │   │   └── auth-client.ts  # Better Auth клиент
 │   └── app.json            # Конфигурация Expo
 ├── public/                 # Статические файлы (PWA manifest, service worker, звуки)
-│   ├── sw.js               # Нативный Service Worker v6 (без Workbox runtime; OFFLINE_SHELL + кэш-стратегии)
+│   ├── sw.js               # Нативный Service Worker v8 (без Workbox runtime; OFFLINE_SHELL + кэш-стратегии)
 │   └── darklight.js        # Клиентский скрипт темы
 ├── e2e/                    # Браузерные E2E-тесты Playwright (offline.spec.ts, sw-test-helper.ts)
 ├── openspec/               # Spec-Driven Development: актуальные спеки (openspec/specs/*) и архив изменений
 ├── scripts/                # Скрипты (аудио, backfill, утилиты)
-├── docs/                   # Документация (mobile-app-design.md)
+├── docs/                   # Документация (OFFLINE_MODE.md, mobile-app-design.md)
 ├── plans/                  # Implementation plans (пронумерованные планы)
 ├── database/               # Legacy экспорт историй (не используется)
 └── import_tools/           # Legacy скрипты импорта (не используется)
@@ -395,33 +395,36 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
   - `cacheComponents: true` сохраняет посещённые страницы смонтированными через React 19 `<Activity>`, поэтому статус сети (`navigator.onLine`) в шапке нужно отслеживать через `useSyncExternalStore` + обновлять состояние при смене `usePathname()` и `pageshow`, а созданные `blob:` URL обязательно освобождать через `URL.revokeObjectURL()` при unmount.
   - `experimental.reactDebugChannel: false` обязателен для работы офлайн-навигации в режиме разработки (`pnpm dev`): по умолчанию Next.js 16.5 блокирует гидратацию React до закрытия debug-потока через `ws://localhost:3000/_next/hmr`, который недоступен при `navigator.onLine === false`.
 - **Обновление Service Worker (`public/sw.js`):**
-  - При изменении логики SW поднимать `CACHE_VERSION` (актуальная — `"v6"`), чтобы `activate` автоматически удалял старые кэши.
+  - При изменении логики SW поднимать `CACHE_VERSION` (актуальная — `"v8"`, синхронно с именами кэшей в `src/lib/offline/downloadManager.ts`), чтобы `activate` автоматически удалял старые кэши.
   - В регулярных выражениях precache чанков `/_next/static/*` обязательно разрешать круглые скобки `(` и `)`, так как Next.js App Router включает имена route groups в пути чанков (например, `src_app_(stories)_(main)_downloads_page_tsx_*.js`).
   - Не кэшировать навигационные ответы с `response.redirected === true` (защита `/auth/signin` от кэширования редиректа на `/`).
 - **Unit- и интеграционные тесты (`pnpm test`) на Windows / Linux / macOS:** кроссплатформенный раннер `scripts/run-unit-tests.mjs` обходит ограничения `cmd.exe` с одинарными кавычками и поддерживает раздельный запуск исходных и офлайн-тестов:
   ```powershell
-  # Все web + scripts тесты (58 файлов, 395 тестов)
+  # Все web + scripts тесты (58 файлов, 409 тестов)
   pnpm test
 
-  # 1. Только исходные регрессионные тесты проекта (50 файлов, 262 теста)
+  # 1. Только исходные регрессионные тесты проекта (50 файлов, 263 теста)
   pnpm test -- --original
 
-  # 2. Только новые офлайн unit/integration тесты (8 файлов, 133 теста)
+  # 2. Только новые офлайн unit/integration тесты (8 файлов, 146 тестов)
   pnpm test -- --offline
   ```
-- **Тесты Convex (`pnpm test:convex`) на Windows:** при параллельном старте 22 изолированных воркеров Vitest стандартного таймаута 5000 мс иногда не хватает. Запускайте с `--testTimeout=15000`:
+- **Тесты Convex (`pnpm test:convex`) на Windows:** в `vitest.config.mts` заданы `testTimeout: 15_000` и `hookTimeout: 15_000` для стабильного параллельного старта 22 изолированных воркеров `edge-runtime`:
   ```powershell
+  # Все тесты Convex (22 файла, 151 тест)
+  pnpm test:convex
+
   # 1. Только исходные тесты Convex (21 файл, 135 тестов)
   $origConvex = Get-ChildItem convex -Recurse -Include *.test.ts |
     Where-Object { $_.Name -ne 'offlineSync.test.ts' } |
     ForEach-Object { $_.FullName.Replace((Get-Location).Path + '\', '').Replace('\', '/') }
-  pnpm exec vitest run --config vitest.config.mts --testTimeout=15000 @origConvex
+  pnpm exec vitest run --config vitest.config.mts @origConvex
 
-  # 2. Только новые офлайн-тесты Convex (1 файл, 15 тестов)
-  pnpm exec vitest run --config vitest.config.mts --testTimeout=15000 convex/offlineSync.test.ts
+  # 2. Только новые офлайн-тесты Convex (1 файл, 16 тестов)
+  pnpm exec vitest run --config vitest.config.mts convex/offlineSync.test.ts
   ```
 - **Браузерные E2E-тесты (`pnpm test:e2e`), демо-данные Convex и мобильные тесты (`pnpm test:mobile`):**
-  - `pnpm test:e2e` запускает Playwright (Chromium, 15 сценариев в `e2e/offline.spec.ts`); при автозапуске сервера на российских сетях предварительно задать `$env:NODE_OPTIONS` из блока выше.
+  - `pnpm test:e2e` запускает Playwright (Chromium, 16 сценариев в `e2e/offline.spec.ts`); для максимальной стабильности на Windows рекомендуется гонять против собранного production-сервера (`pnpm build`, затем `$env:PLAYWRIGHT_WEB_SERVER_COMMAND = "pnpm start"; pnpm test:e2e`), предварительно задав `$env:NODE_OPTIONS` из блока обхода keep-alive выше.
   - Для засева/обновления двух демо-историй с живыми голосовыми MP3 и упражнениями (`99999` `Test Story` и `100000` `Morning Coffee`) в курсе `test-es-test-en` dev-базы Convex выполнить:
     ```powershell
     pnpm convex dev --once

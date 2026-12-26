@@ -10,7 +10,7 @@
  *                          fall back to offline page (with IndexedDB reader) on miss/offline.
  */
 
-const CACHE_VERSION = "v7";
+const CACHE_VERSION = "v8";
 const CACHE_NAMES = {
   startUrl: `start-url-${CACHE_VERSION}`,
   nextStatic: `next-static-${CACHE_VERSION}`,
@@ -37,6 +37,10 @@ const PRECACHE_IMAGES = [
 ];
 const FALLBACK_FAVICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#58cc02"/><circle cx="16" cy="16" r="7" fill="#fff"/></svg>';
+const FALLBACK_ILLUSTRATION_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="20" fill="#e5e7eb"/><circle cx="60" cy="48" r="18" fill="#9ca3af"/><path d="M28 96c6-18 20-26 32-26s26 8 32 26" fill="#9ca3af"/></svg>';
+const FALLBACK_FLAG_SPRITE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 82 3168" width="82" height="3168"><defs><pattern id="f" width="82" height="66" patternUnits="userSpaceOnUse"><rect width="82" height="66" rx="14" fill="#1cb0f6"/><circle cx="41" cy="33" r="18" fill="none" stroke="#fff" stroke-width="3"/><ellipse cx="41" cy="33" rx="9" ry="18" fill="none" stroke="#fff" stroke-width="2.5"/><line x1="23" y1="33" x2="59" y2="33" stroke="#fff" stroke-width="2.5"/></pattern></defs><rect width="82" height="3168" fill="url(#f)"/></svg>';
 const PRECACHE_STATIC = ["/darklight.js"];
 const PRECACHE_AUDIO = [
   "/sound_done.mp3",
@@ -668,6 +672,21 @@ async function staleWhileRevalidate(event, request, cacheName) {
     }
     return response;
   } catch {
+    if (cacheName === CACHE_NAMES.illustrations) {
+      const svgBody =
+        request &&
+        typeof request.url === "string" &&
+        request.url.includes("87938207afff1598611ba626a8c4827c")
+          ? FALLBACK_FLAG_SPRITE_SVG
+          : FALLBACK_ILLUSTRATION_SVG;
+      return new Response(svgBody, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/svg+xml",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
     return new Response("Service Unavailable: Offline", { status: 502 });
   }
 }

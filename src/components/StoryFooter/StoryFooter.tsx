@@ -4,12 +4,6 @@ import Button from "@/components/ui/button";
 import { useLocalisation } from "../LocalisationProvider/LocalisationProviderContext";
 import { cn } from "@/lib/utils";
 
-const footerIconStyle = {
-  backgroundImage:
-    "url(//d35aaqx5ub95lt.cloudfront.net/images/icon-sprite8.svg)",
-  backgroundPosition: "-166px -90px",
-};
-
 const footerBaseClassName =
   "fixed bottom-0 left-0 z-10 flex h-[140px] w-full items-center border-t-2 border-[var(--header-border)] bg-[var(--body-background)] p-[30px] max-[800px]:h-auto max-[800px]:p-[18px_16px] max-[500px]:justify-stretch max-[500px]:border-t-0 max-[500px]:p-4";
 
@@ -42,12 +36,21 @@ function Message({
 
 function Check() {
   return (
-    <div className="inline-block h-20 w-20 shrink-0 rounded-[98px] bg-[var(--footer-icon-backgroud)] animate-[story-footer-check-pop_0.4s_ease-in-out_forwards] max-[500px]:hidden">
-      <span
+    <div className="inline-flex h-20 w-20 shrink-0 items-center justify-center rounded-[98px] bg-[var(--footer-icon-backgroud)] text-[var(--footer-right-color)] animate-[story-footer-check-pop_0.4s_ease-in-out_forwards] max-[500px]:hidden">
+      <svg
         aria-hidden="true"
-        className="mt-[27px] ml-5 block h-[31px] w-[41px] bg-no-repeat"
-        style={footerIconStyle}
-      />
+        viewBox="0 0 41 31"
+        fill="none"
+        className="h-[31px] w-[41px]"
+      >
+        <path
+          d="M4.5 16.5L15 26.5L36.5 4.5"
+          stroke="currentColor"
+          strokeWidth="6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
     </div>
   );
 }

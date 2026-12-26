@@ -17,8 +17,8 @@ The system SHALL allow a browser or mobile client to register itself as a known 
 - **WHEN** an already-registered device calls `registerDevice`
 - **THEN** the server SHALL update `userId`, `userAgent`, `storageVersion`, and `lastSyncAt` to the current time
 
-### Requirement: Sync checkpoint recording
-The system SHALL record a checkpoint every time an offline client successfully flushes its pending queue, so subsequent delta checks track the latest sync point.
+### Requirement: Sync checkpoint recording and automatic reconnect retry
+The system SHALL record a checkpoint every time an offline client successfully flushes its pending queue, latch resync triggers arriving while delta sync is in flight, serialize flushes across tabs via Web Locks when available, and schedule automatic exponential backoff retries (`1s`, `2s`, `4s`, `8s`) when an initial post-reconnect mutation fails before the Convex WebSocket finishes reconnecting.
 
 #### Scenario: Checkpoint recorded after queue flush
 - **WHEN** `flushPendingQueue` completes with at least one flushed operation

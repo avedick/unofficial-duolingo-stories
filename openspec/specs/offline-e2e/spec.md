@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provides Playwright-based browser functional tests (`e2e/offline.spec.ts`) that validate Service Worker v6 registration, story and course downloads, offline reading and audio playback, automatic pending-queue sync on reconnect, audit bug regressions (Bugs 1–3), and zero console errors.
+Provides Playwright-based browser functional tests (`e2e/offline.spec.ts`) that validate Service Worker v8 registration, story and course downloads, offline reading, inline SVG controls, and audio playback, automatic pending-queue sync on reconnect (including rapid online/offline transitions), audit bug regressions (Bugs 1–3), and zero console errors.
 
 ## Requirements
 

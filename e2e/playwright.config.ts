@@ -24,7 +24,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "pnpm dev",
+    command: process.env.PLAYWRIGHT_WEB_SERVER_COMMAND || "pnpm dev",
     url: "http://localhost:3000",
     reuseExistingServer: true,
     timeout: 120_000,

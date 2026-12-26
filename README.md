@@ -71,6 +71,16 @@ pnpm run typecheck
 pnpm run lint
 ```
 
+## Offline Mode (PWA)
+
+Duostories supports full offline story reading, Listening mode (`auto_play`), local voice audio playback, and automatic background progress synchronization:
+
+- **Native Service Worker (`public/sw.js` v8)**: multi-bucket caching (`CacheFirst`, `ApiNetworkFirst`, `NavigateCacheFirst`, `StaleWhileRevalidate`), RSC Flight safe offline handling, Better Auth session caching, and a standalone `OFFLINE_SHELL` fallback.
+- **Compressed IndexedDB Storage (`src/lib/offline/`)**: gzip-compressed story JSON via `CompressionStream("gzip")`, deduplicated MP3 `ArrayBuffer` storage, storage quota monitoring (`navigator.storage.estimate()`), automatic pruning above 80% usage, and per-track download resume.
+- **Resilient Convex Sync (`convex/offlineSync.ts`, `convex/storyDone.ts`)**: offline completion queue (`pendingQueue`) with deduplication, cross-tab `BroadcastChannel` + Web Locks coordination, automatic exponential backoff retries on reconnect, optimistic version conflict resolution (`user_devices.syncVersion`, `story_done_state.version`), and indexed cache invalidation deltas (`getDeltaSince`).
+
+See **[docs/OFFLINE_MODE.md](docs/OFFLINE_MODE.md)** for the full architecture guide, Mermaid diagrams, cache & database schemas, edge-case handling, and test commands (`pnpm test`, `pnpm test:convex`, `pnpm test:e2e`).
+
 ## How to contribute
 
 To contribute to the project you should open an issue to discuss your proposed change.

@@ -33,7 +33,7 @@ When `navigator.onLine === false`, cached stories and precached pages (`/downloa
 - **THEN** `OfflineIndicator` in the site header SHALL remain visible with `aria-label="You are offline"`
 
 ### Requirement: Audio playback uses cached data when offline
-The audio playback hook (`useAudio`) and `StoryAutoPlay` SHALL resolve relative Vercel Blob keys and full URLs through IndexedDB (`AudioCache` / `StoryCacheDB`) when offline, falling back to Service Worker `audio-v6` cache or network URLs.
+The audio playback hook (`useAudio`) and `StoryAutoPlay` SHALL resolve relative Vercel Blob keys and full URLs through IndexedDB (`AudioCache` / `StoryCacheDB`) when offline, falling back to Service Worker `audio-v8` cache or network URLs. Story reader controls (`CheckButton`, `StoryFooter`, `StoryHeaderProgress`) SHALL render inline vector SVG icons without lazy external CloudFront sprite requests.
 
 #### Scenario: Offline audio plays from cache
 - **WHEN** `navigator.onLine === false` AND the audio track exists in IndexedDB `audio` store

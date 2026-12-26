@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type CachedStoryData,
   getStoryCacheDB,
+  OFFLINE_CACHE_CHANNEL,
   OFFLINE_CACHE_EVENT,
+  OFFLINE_QUEUE_CHANNEL,
   OFFLINE_QUEUE_EVENT,
   type PendingOperation,
 } from "./db";
@@ -118,10 +120,27 @@ export function useProgressCache(
 
     loadLocalProgress();
 
+    let queueChannel: BroadcastChannel | null = null;
+    let cacheChannel: BroadcastChannel | null = null;
     if (typeof window !== "undefined") {
       window.addEventListener(OFFLINE_QUEUE_EVENT, loadLocalProgress);
       window.addEventListener(OFFLINE_CACHE_EVENT, loadLocalProgress);
       window.addEventListener("pageshow", loadLocalProgress);
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        queueChannel = new BroadcastChannel(OFFLINE_QUEUE_CHANNEL);
+        queueChannel.onmessage = () => {
+          void loadLocalProgress();
+        };
+        cacheChannel = new BroadcastChannel(OFFLINE_CACHE_CHANNEL);
+        cacheChannel.onmessage = () => {
+          void loadLocalProgress();
+        };
+      } catch {
+        queueChannel = null;
+        cacheChannel = null;
+      }
     }
 
     return () => {
@@ -130,6 +149,12 @@ export function useProgressCache(
         window.removeEventListener(OFFLINE_QUEUE_EVENT, loadLocalProgress);
         window.removeEventListener(OFFLINE_CACHE_EVENT, loadLocalProgress);
         window.removeEventListener("pageshow", loadLocalProgress);
+      }
+      try {
+        queueChannel?.close();
+        cacheChannel?.close();
+      } catch {
+        // ignore
       }
     };
   }, [courseShort]);

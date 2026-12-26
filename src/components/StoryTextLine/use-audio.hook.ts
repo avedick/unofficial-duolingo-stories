@@ -76,6 +76,18 @@ export default function useAudio(
     let completionTimeout: number | undefined;
     let cancelled = false;
     let unregisterLifecycle: (() => void) | null = null;
+    let tempSwBlobUrl: string | null = null;
+
+    const revokeTempSwBlobUrl = () => {
+      if (tempSwBlobUrl) {
+        try {
+          URL.revokeObjectURL(tempSwBlobUrl);
+        } catch {
+          // Ignore revoke errors
+        }
+        tempSwBlobUrl = null;
+      }
+    };
 
     const clearScheduledUpdates = () => {
       timeouts.forEach(clearTimeout);
@@ -88,6 +100,7 @@ export default function useAudio(
 
     const completePlayback = () => {
       clearScheduledUpdates();
+      revokeTempSwBlobUrl();
       unregisterLifecycle?.();
       unregisterLifecycle = null;
       if (typeof window !== "undefined" && window.playing_audio) {
@@ -108,6 +121,7 @@ export default function useAudio(
         playbackGenerationRef.current += 1;
       }
       clearScheduledUpdates();
+      revokeTempSwBlobUrl();
       unregisterLifecycle?.();
       unregisterLifecycle = null;
       audioObject.removeEventListener("ended", completePlayback);
@@ -132,38 +146,86 @@ export default function useAudio(
     cancelPlaybackRef.current = cancel;
 
     try {
-      let playUrl = audio.url;
-      if (
+      const canonicalNetworkUrl =
+        audio.url.startsWith("blob") ||
+        audio.url.startsWith("http") ||
+        audio.url.startsWith("/")
+          ? audio.url
+          : `https://ptoqrnbx8ghuucmt.public.blob.vercel-storage.com/${audio.url}`;
+
+      let playUrl = canonicalNetworkUrl;
+      const isOffline =
         typeof navigator !== "undefined" &&
         typeof navigator.onLine === "boolean" &&
-        !navigator.onLine
-      ) {
+        !navigator.onLine;
+
+      if (isOffline) {
         const cachedUrl = await getAudioCache().getCachedAudioUrl(audio.url);
         if (cachedUrl) {
           playUrl = cachedUrl;
+        } else if (typeof caches !== "undefined") {
+          try {
+            const swMatched =
+              (await caches.match(canonicalNetworkUrl)) ??
+              (await caches.match(audio.url));
+            if (swMatched && swMatched.ok) {
+              const blob = await swMatched.blob();
+              if (blob.size > 0) {
+                tempSwBlobUrl = URL.createObjectURL(blob);
+                playUrl = tempSwBlobUrl;
+              }
+            }
+          } catch {
+            // Ignore CacheStorage lookup errors
+          }
         }
       }
 
       if (cancelled || generation !== playbackGenerationRef.current) {
         stopHTMLAudioElement(audioObject);
+        revokeTempSwBlobUrl();
         return;
       }
 
-      const audioUrl =
-        playUrl.startsWith("blob") ||
-        playUrl.startsWith("http") ||
-        playUrl.startsWith("/")
-          ? playUrl
-          : `https://ptoqrnbx8ghuucmt.public.blob.vercel-storage.com/${playUrl}`;
-
-      audioObject.src = audioUrl;
+      audioObject.src = playUrl;
       audioObject.pause();
       audioObject.load();
       audioObject.currentTime = 0;
-      await audioObject.play();
+      try {
+        await audioObject.play();
+      } catch (playErr) {
+        if (
+          !isOffline &&
+          !(
+            playErr instanceof DOMException &&
+            (playErr.name === "AbortError" ||
+              playErr.name === "NotAllowedError")
+          )
+        ) {
+          const fallbackCachedUrl = await getAudioCache()
+            .getCachedAudioUrl(audio.url)
+            .catch(() => null);
+          if (
+            fallbackCachedUrl &&
+            !cancelled &&
+            generation === playbackGenerationRef.current
+          ) {
+            audioObject.src = fallbackCachedUrl;
+            audioObject.pause();
+            audioObject.load();
+            audioObject.currentTime = 0;
+            await audioObject.play();
+          } else {
+            throw playErr;
+          }
+        } else {
+          throw playErr;
+        }
+      }
 
       if (cancelled || generation !== playbackGenerationRef.current) {
         stopHTMLAudioElement(audioObject);
+        revokeTempSwBlobUrl();
         return;
       }
     } catch (e) {

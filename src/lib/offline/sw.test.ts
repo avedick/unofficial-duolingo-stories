@@ -22,6 +22,7 @@ interface RouteStrategy {
 function getRouteStrategy(
   urlString: string,
   mode: RequestMode = "navigate",
+  headers?: Record<string, string>,
 ): RouteStrategy | null {
   const url = new URL(urlString);
   const { host, pathname, searchParams } = url;
@@ -34,7 +35,7 @@ function getRouteStrategy(
   }
 
   // RSC data requests are skipped so Flight streams are never replaced by HTML
-  if (searchParams.has("_rsc")) return null;
+  if (searchParams.has("_rsc") || headers?.RSC === "1") return null;
 
   if (pathname === "/" || pathname === "") {
     return { cacheName: "start-url", strategy: "networkFirst" };
@@ -290,11 +291,17 @@ describe("Service Worker routing", () => {
     });
   });
 
-  it("does NOT cache a course-page URL with _rsc param (RSC data request)", () => {
+  it("does NOT cache a course-page URL with _rsc param or RSC: 1 header (RSC data request)", () => {
     const result = getRouteStrategy(
       "https://duostories.org/es-en?_rsc=g1a2b3c",
     );
     assert.equal(result, null);
+    const headerResult = getRouteStrategy(
+      "https://duostories.org/es-en",
+      "cors",
+      { RSC: "1" },
+    );
+    assert.equal(headerResult, null);
   });
 
   it("routes /de-en (short course short) to navigateCacheFirst:course-pages", () => {
@@ -674,14 +681,36 @@ describe("Opaque audio filtering and offline RSC fallback (v7)", () => {
     );
   });
 
-  it("uses CACHE_VERSION v7 and serves clean 200 text/plain fallback for offline RSC requests", () => {
+  it("uses CACHE_VERSION v8, serves clean 200 text/plain fallback for offline RSC requests, and provides SVG fallback for uncached illustrations", () => {
     const swSource = fs.readFileSync(
       path.resolve(process.cwd(), "public/sw.js"),
       "utf8",
     );
-    assert.match(swSource, /const CACHE_VERSION = "v7";/);
+    assert.match(swSource, /const CACHE_VERSION = "v8";/);
     assert.match(swSource, /function createOfflineRscFallbackResponse\(\)/);
+    assert.match(swSource, /const FALLBACK_ILLUSTRATION_SVG =/);
+    assert.match(swSource, /const FALLBACK_FLAG_SPRITE_SVG =/);
+    assert.match(swSource, /host === "d35aaqx5ub95lt\.cloudfront\.net"/);
     assert.doesNotMatch(swSource, /respondWith\(Response\.error\(\)\)/);
+  });
+
+  it("renders inline SVGs in story reader UI controls without external CloudFront sprite URLs", () => {
+    for (const relPath of [
+      "src/components/CheckButton/CheckButton.tsx",
+      "src/components/StoryFooter/StoryFooter.tsx",
+      "src/components/StoryHeaderProgress/StoryHeaderProgress.tsx",
+    ]) {
+      const source = fs.readFileSync(
+        path.resolve(process.cwd(), relPath),
+        "utf8",
+      );
+      assert.doesNotMatch(
+        source,
+        /d35aaqx5ub95lt\.cloudfront\.net/,
+        `${relPath} must not depend on lazy external CloudFront sprites`,
+      );
+      assert.match(source, /<svg/, `${relPath} should render inline SVG icon`);
+    }
   });
 
   it("formats singular and plural story counts cleanly in OFFLINE_SHELL without storyy/storyies typos", () => {

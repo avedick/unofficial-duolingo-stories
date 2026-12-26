@@ -28,8 +28,8 @@ The download manager SHALL extract audio URLs from top-level and nested story el
 - **WHEN** `DownloadButton` or `DownloadCourseButton` downloads a story containing relative audio keys (e.g. `"audio/989/9a5413ae.mp3"`)
 - **THEN** it SHALL fetch from `https://ptoqrnbx8ghuucmt.public.blob.vercel-storage.com/...` and cache the `ArrayBuffer` in IndexedDB
 
-### Requirement: Configurable download timeout and visible error reporting
-The download manager SHALL enforce a configurable per-request timeout (default: 30 seconds), prune old entries when storage exceeds 80%, and render actionable error messages (`role="alert"`) on timeout, quota exhaustion, or network failure.
+### Requirement: Configurable download timeout, reference-safe auto-pruning, and visible error reporting
+The download manager SHALL enforce a configurable per-request timeout (default: 30 seconds), prune oldest stories when storage exceeds 80% while preserving audio referenced by remaining cached stories and updating course metadata, and render actionable error messages (`role="alert"`) on timeout, quota exhaustion, or network failure.
 
 #### Scenario: Timeout aborts slow download
 - **WHEN** a story or audio fetch exceeds `timeoutMs` (default 30000 ms)
